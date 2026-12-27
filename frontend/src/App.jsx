@@ -31,6 +31,11 @@ function words(value) {
   return value.toLocaleLowerCase().match(/[\p{L}\p{N}]+/gu) || [];
 }
 
+function getPageFitHeight() {
+  const reservedHeight = window.innerWidth <= 560 ? 550 : window.innerWidth <= 880 ? 500 : 340;
+  return Math.max(200, window.innerHeight - reservedHeight);
+}
+
 function findSentenceRects(pdfjsLib, textContent, sentence, viewport) {
   const targets = words(sentence);
   if (!targets.length) return [];
@@ -83,6 +88,7 @@ export default function App() {
   const [pdfjsLib, setPdfjsLib] = useState(null);
   const [pageNumber, setPageNumber] = useState(1);
   const [pageWidth, setPageWidth] = useState(0);
+  const [pageHeight, setPageHeight] = useState(getPageFitHeight);
   const [renderedPage, setRenderedPage] = useState(null);
   const [fileName, setFileName] = useState('');
   const [voices, setVoices] = useState(FALLBACK_VOICES);
@@ -108,6 +114,12 @@ export default function App() {
     });
     observer.observe(element);
     return () => observer.disconnect();
+  }, []);
+
+  useEffect(() => {
+    const updatePageHeight = () => setPageHeight(getPageFitHeight());
+    window.addEventListener('resize', updatePageHeight);
+    return () => window.removeEventListener('resize', updatePageHeight);
   }, []);
 
   useEffect(() => {
@@ -138,20 +150,23 @@ export default function App() {
       try {
         const page = await pdfDocument.getPage(pageNumber);
         const baseViewport = page.getViewport({ scale: 1 });
-        const scale = Math.min((pageWidth * (window.devicePixelRatio || 1)) / baseViewport.width, 3);
-        const viewport = page.getViewport({ scale: Math.max(scale, 0.25) });
+        const fitScale = Math.max(Math.min(pageWidth / baseViewport.width, pageHeight / baseViewport.height), 0.2);
+        const renderPixelRatio = Math.min(window.devicePixelRatio || 1, 2);
+        const viewport = page.getViewport({ scale: fitScale * renderPixelRatio });
         const canvas = canvasRef.current;
         if (!canvas || cancelled) return;
 
         canvas.width = Math.ceil(viewport.width);
         canvas.height = Math.ceil(viewport.height);
+        canvas.style.width = (baseViewport.width * fitScale) + 'px';
+        canvas.style.height = (baseViewport.height * fitScale) + 'px';
         const context = canvas.getContext('2d', { alpha: false });
         renderTask = page.render({ canvasContext: context, viewport });
         await renderTask.promise;
         if (cancelled) return;
 
         const textContent = await page.getTextContent();
-        if (!cancelled) setRenderedPage({ pageNumber, viewport, textContent });
+        if (!cancelled) setRenderedPage({ pageNumber, viewport, textContent, renderPixelRatio });
       } catch (error) {
         if (error?.name !== 'RenderingCancelledException' && !cancelled) {
           setStatus('Could not render this PDF page. Try opening the file again.');
@@ -164,7 +179,7 @@ export default function App() {
       cancelled = true;
       renderTask?.cancel();
     };
-  }, [pdfDocument, pdfjsLib, pageNumber, pageWidth]);
+  }, [pdfDocument, pdfjsLib, pageNumber, pageWidth, pageHeight]);
 
   useEffect(() => {
     const activeSentence = sentences[currentIndex];
@@ -367,30 +382,71 @@ export default function App() {
   const activeSentence = sentences[currentIndex];
 
   return (
-    <main className='app-shell'>
+    <div className='app-layout'>
+      <aside className='sidebar' aria-label='Reader sidebar'>
+        <a className='brand' href='#top' aria-label='PDF Audiobook Reader home'>
+          <span className='brand-mark' aria-hidden='true'>P</span>
+          <span>PDF Reader</span>
+        </a>
+
+        <button type='button' className='open-pdf-cta' onClick={() => fileInputRef.current?.click()}>
+          <span aria-hidden='true'>＋</span> {fileName ? 'Change PDF' : 'Open PDF'}
+        </button>
+        <input ref={fileInputRef} className='file-input' type='file' accept='application/pdf,.pdf' onChange={handleUpload} aria-label='Choose a PDF file' />
+
+        <nav className='side-nav' aria-label='Reader navigation'>
+          <a className='side-nav-link active' href='#reader'><span aria-hidden='true'>▤</span> Reader</a>
+          <a className='side-nav-link' href='#playback'><span aria-hidden='true'>▶</span> Playback</a>
+        </nav>
+
+        <section className='side-section' aria-labelledby='settings-heading'>
+          <h2 id='settings-heading'>Audio settings</h2>
+          <label className='side-field'>
+            <span>Voice</span>
+            <select value={voice} onChange={handleVoiceChange} aria-label='Reading voice'>
+              {voices.map((option) => <option key={option.id} value={option.id}>{option.label}</option>)}
+            </select>
+          </label>
+          <label className='side-field'>
+            <span>Playback speed</span>
+            <select value={speed} onChange={(event) => setSpeed(Number(event.target.value))}>
+              <option value='0.85'>0.85×</option>
+              <option value='1'>1× Normal</option>
+              <option value='1.15'>1.15×</option>
+              <option value='1.3'>1.3×</option>
+            </select>
+          </label>
+        </section>
+
+        <section className='sidebar-progress' aria-label='Reading progress'>
+          <div className='progress-heading'>
+            <span>Now reading</span>
+            <span>{sentences.length ? Math.round(((currentIndex + 1) / sentences.length) * 100) : 0}%</span>
+          </div>
+          <div className='progress-file' title={fileName}>{fileName || 'No PDF open'}</div>
+          <div className='progress-track' role='progressbar' aria-valuemin='0' aria-valuemax={sentences.length || 1} aria-valuenow={sentences.length ? currentIndex + 1 : 0}>
+            <span style={{ width: (sentences.length ? ((currentIndex + 1) / sentences.length) * 100 : 0) + '%' }} />
+          </div>
+          <div className='progress-detail'>
+            <span>{sentences.length ? 'Sentence ' + (currentIndex + 1) + ' of ' + sentences.length : 'Ready when you are'}</span>
+            <span>{pdfDocument ? 'Page ' + pageNumber + ' of ' + pdfDocument.numPages : ''}</span>
+          </div>
+        </section>
+
+        <p className='sidebar-note'>Text-based PDFs supported</p>
+      </aside>
+
+      <main id='top' className='main-content'>
       <header className='topbar'>
         <div>
           <div className='eyebrow'>YOUR PERSONAL READING SPACE</div>
           <h1>PDF Audiobook Reader</h1>
         </div>
-        <span className='voice-pill'>Natural AI voice</span>
       </header>
-
-      <section className='upload-card'>
-        <div className='upload-copy'>
-          <h2>Open a PDF</h2>
-          <p>Upload a text-based PDF to listen and follow along.</p>
-        </div>
-        <label className='upload-button'>
-          <input ref={fileInputRef} type='file' accept='application/pdf,.pdf' onChange={handleUpload} />
-          <span>Choose PDF</span>
-        </label>
-        <span className='file-name' title={fileName}>{fileName || 'No file selected'}</span>
-      </section>
 
       <div className={'status' + (statusError ? ' error' : '')} role='status' aria-live='polite'>{status}</div>
 
-      <section className='reader-panel'>
+      <section id='reader' className='reader-panel'>
         <div className='panel-heading'>
           <div><h2>PDF Preview</h2><p>{activeSentence ? 'Current sentence is highlighted on the page' : 'Original document'}</p></div>
           <div className='page-controls'>
@@ -410,7 +466,7 @@ export default function App() {
                   style={{
                     width: renderedPage.viewport.width,
                     height: renderedPage.viewport.height,
-                    transform: 'scale(' + (canvasRef.current?.clientWidth / renderedPage.viewport.width || 1) + ')',
+                    transform: 'scale(' + (1 / renderedPage.renderPixelRatio) + ')',
                   }}
                   aria-hidden='true'
                 >
@@ -424,32 +480,16 @@ export default function App() {
         </div>
       </section>
 
-      <section className='player-panel'>
+      <section id='playback' className='player-panel'>
         <div className='player-controls'>
           <button type='button' className='control-button' disabled={!sentences.length} title='Previous sentence' onClick={() => playSentence(Math.max(0, currentIndex - 1))}>⏮</button>
           <button type='button' className='play-button' disabled={!sentences.length} onClick={handlePlayPause}>{playing ? 'Ⅱ Pause' : '▶ Play'}</button>
           <button type='button' className='control-button' disabled={!sentences.length} title='Next sentence' onClick={() => playSentence(Math.min(sentences.length - 1, currentIndex + 1))}>⏭</button>
         </div>
-        <div className='player-meta'>
-          <span>{activeSentence ? 'Sentence ' + (currentIndex + 1) + ' of ' + sentences.length : 'Ready to read'}</span>
-          <label>
-            Voice
-            <select value={voice} onChange={handleVoiceChange} aria-label='Reading voice'>
-              {voices.map((option) => <option key={option.id} value={option.id}>{option.label}</option>)}
-            </select>
-          </label>
-          <label>
-            Playback speed
-            <select value={speed} onChange={(event) => setSpeed(Number(event.target.value))}>
-              <option value='0.85'>0.85×</option>
-              <option value='1'>1× Normal</option>
-              <option value='1.15'>1.15×</option>
-              <option value='1.3'>1.3×</option>
-            </select>
-          </label>
-        </div>
+        <span className='player-current'>{activeSentence ? 'Sentence ' + (currentIndex + 1) + ' of ' + sentences.length : 'Ready to read'}</span>
         <audio ref={audioRef} preload='none' onEnded={handleAudioEnded} onPause={() => setPlaying(false)} />
       </section>
-    </main>
+      </main>
+    </div>
   );
 }

@@ -1,6 +1,6 @@
 # PDF Audiobook Reader
 
-The app is split into a React + Vite frontend and a FastAPI backend. The frontend renders the PDF locally, highlights the sentence currently being read, and controls audio. Choose a voice in the playback panel; changing voices on an open PDF resumes at the current sentence. FastAPI extracts text and generates sentence audio on demand.
+The app is split into a React + Vite frontend and a FastAPI backend. The frontend renders the PDF locally, fits each page to the available screen height, and highlights the sentence currently being read. The sidebar holds document progress, voice, and playback speed. Changing voices on an open PDF resumes at the current sentence. FastAPI extracts text and generates sentence audio on demand.
 
 ## Local development
 
