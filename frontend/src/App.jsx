@@ -5,7 +5,7 @@ import {
 } from '@/components/ui/select';
 import { Progress } from '@/components/ui/progress';
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/components/ui/tooltip';
-import { BookOpen, Headphones, Menu, Pause, Play, SkipBack, SkipForward, Upload, X } from 'lucide-react';
+import { BookOpen, ChevronLeft, ChevronRight, Headphones, Menu, Moon, Pause, Play, Settings, Sun, Upload, X } from 'lucide-react';
 
 const API_BASE = (import.meta.env.VITE_API_BASE_URL || '').replace(/\/$/, '');
 const MAX_PREFETCH = 4;
@@ -24,6 +24,7 @@ const FALLBACK_VOICES = [
 ];
 export default function App() {
   const fileInputRef = useRef(null);
+  const settingsRef = useRef(null);
   const audioRef = useRef(null);
   const viewerRef = useRef(null);
   const documentIdRef = useRef(null);
@@ -53,13 +54,51 @@ export default function App() {
   const [speed, setSpeed] = useState(1);
   const [status, setStatusText] = useState('Choose a PDF to get started.');
   const [statusError, setStatusError] = useState(false);
+  const [retryIndex, setRetryIndex] = useState(null);
   const [busy, setBusy] = useState(false);
   const [sidebarOpen, setSidebarOpen] = useState(false);
+  const [playerRevealed, setPlayerRevealed] = useState(false);
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [theme, setTheme] = useState(() => {
+    try {
+      return localStorage.getItem('pdf-reader-theme') === 'dark' ? 'dark' : 'light';
+    } catch {
+      return 'light';
+    }
+  });
 
-  function setStatus(message, isError) {
+  function setStatus(message, isError, failedSentenceIndex = null) {
     setStatusText(message);
     setStatusError(Boolean(isError));
+    setRetryIndex(isError ? failedSentenceIndex : null);
   }
+
+  useEffect(() => {
+    document.documentElement.classList.toggle('dark', theme === 'dark');
+    document.documentElement.style.colorScheme = theme;
+    try {
+      localStorage.setItem('pdf-reader-theme', theme);
+    } catch {
+      // The theme still works for this session when storage is unavailable.
+    }
+  }, [theme]);
+
+  useEffect(() => {
+    if (!settingsOpen) return undefined;
+    const handlePointerDown = (event) => {
+      if (event.target?.closest?.('[data-slot="select-content"]')) return;
+      if (!settingsRef.current?.contains(event.target)) setSettingsOpen(false);
+    };
+    const handleKeyDown = (event) => {
+      if (event.key === 'Escape') setSettingsOpen(false);
+    };
+    document.addEventListener('pointerdown', handlePointerDown);
+    document.addEventListener('keydown', handleKeyDown);
+    return () => {
+      document.removeEventListener('pointerdown', handlePointerDown);
+      document.removeEventListener('keydown', handleKeyDown);
+    };
+  }, [settingsOpen]);
 
   useEffect(() => {
     let cancelled = false;
@@ -88,14 +127,14 @@ export default function App() {
     const search = viewer.tryGet('search');
     const stage = viewer.tryGet('stage');
     if (!search || !stage) return undefined;
-    stage.goToPage(activeSentence.page - 1, { behavior: 'instant' });
-    setPageNumber(activeSentence.page);
+    const targetPageIndex = activeSentence.page - 1;
+    if (stage.getCurrentPageIndex() !== targetPageIndex) {
+      stage.goToPage(targetPageIndex, { behavior: 'instant' });
+      setPageNumber(activeSentence.page);
+    }
     const timer = window.setTimeout(async () => {
       try {
-        const result = await search.search({ text: activeSentence.text, ignoreWhitespace: true });
-        if (cancelled || result.status !== 'complete' || result.hitCount === 0) return;
-        const hit = search.getActiveHit();
-        if (hit) search.goToHit(hit, { align: { y: 0.35 }, behavior: 'smooth' });
+        await search.search({ text: activeSentence.text, ignoreWhitespace: true }, { from: targetPageIndex });
       } catch (error) {
         if (!cancelled) setStatus('Could not highlight this sentence in the PDF.');
       }
@@ -185,7 +224,7 @@ export default function App() {
     } catch (error) {
       if (runId !== runIdRef.current || playRequestId !== playRequestRef.current) return;
       setPlaying(false);
-      setStatus((error.message || 'Could not start audio.') + ' Press Play to retry.', true);
+      setStatus(error.message || 'Could not start audio.', true, index);
     }
   }, [getSentenceAudio, speed]);
 
@@ -277,7 +316,28 @@ export default function App() {
       return;
     }
     if (audio.src && !audio.ended) {
-      audio.play().then(() => setPlaying(true)).catch(() => setStatus('Could not start playback. Press Play to retry.', true));
+      audio.play().then(() => setPlaying(true)).catch(() => setStatus('Could not resume playback.', true, currentIndex));
+      return;
+    }
+    playSentence(currentIndex);
+  }
+
+  function handlePdfPageClick(event) {
+    const interactivePath = event.nativeEvent.composedPath().some((node) =>
+      node instanceof Element && node.matches('button, [role="button"], [role="menuitem"], input, select, textarea, a, [command]')
+    );
+    if (interactivePath) return;
+    const audio = audioRef.current;
+    if (!audio || !sentences.length) return;
+    if (!audio.paused && !audio.ended) {
+      audio.pause();
+      setPlaying(false);
+      return;
+    }
+    if (audio.src && !audio.ended) {
+      audio.play()
+        .then(() => setPlaying(true))
+        .catch(() => setStatus('Could not resume playback.', true, currentIndex));
       return;
     }
     playSentence(currentIndex);
@@ -307,8 +367,11 @@ export default function App() {
           <span>PDF Reader</span>
         </a>
         <div className='header-spacer' />
+        <Button type='button' variant='ghost' size='icon' className='theme-toggle' onClick={() => setTheme((current) => current === 'dark' ? 'light' : 'dark')} aria-label={'Switch to ' + (theme === 'dark' ? 'light' : 'dark') + ' theme'} title={'Switch to ' + (theme === 'dark' ? 'light' : 'dark') + ' theme'}>
+          {theme === 'dark' ? <Sun /> : <Moon />}
+        </Button>
         <Button type='button' className='open-pdf-cta header-open-cta' onClick={() => fileInputRef.current?.click()}>
-          <Upload size={16} /> {fileName ? 'Change PDF' : 'Open PDF'}
+          <Upload size={16} /> New PDF
         </Button>
         <input ref={fileInputRef} className='file-input' type='file' accept='application/pdf,.pdf' onChange={handleUpload} aria-label='Choose a PDF file' />
       </header>
@@ -338,9 +401,22 @@ export default function App() {
       </aside>}
 
       <main id='top' className='main-content'>
-      {statusError && <div className='status error' role='alert'>{status}</div>}
+      {statusError && <div className='status error' role='alert'>
+        <span>{status}</span>
+        {retryIndex !== null
+          ? <Button type='button' variant='outline' size='sm' className='status-action' onClick={() => playSentence(retryIndex)}>Retry playback</Button>
+          : <Button type='button' variant='outline' size='sm' className='status-action' onClick={() => fileInputRef.current?.click()}>Choose a PDF</Button>}
+      </div>}
+      <div
+        className={'reading-player' + (playing ? ' is-playing' : '') + (playerRevealed || settingsOpen ? ' controls-visible' : '')}
+        onPointerMove={(event) => {
+          const bounds = event.currentTarget.getBoundingClientRect();
+          setPlayerRevealed(bounds.bottom - event.clientY <= 110);
+        }}
+        onPointerLeave={() => setPlayerRevealed(false)}
+      >
       <section id='reader' className='reader-panel'>
-        <div className='pdf-viewer-shell'>
+        <div className='pdf-viewer-shell' onClick={handlePdfPageClick}>
           {selectedFile ? (
             <Suspense fallback={<div className='placeholder'>Loading the PDF viewer…</div>}>
               <PDFViewer
@@ -349,7 +425,7 @@ export default function App() {
                 onReady={(viewer) => { viewerRef.current = viewer; setViewerReady(true); }}
                 onDocumentChange={(id) => { setViewerDocumentId(id || null); }}
                 style={{ height: '100%', width: '100%' }}
-                theme={{ preference: 'light', accent: '#2563eb', light: { surface: '#ffffff', canvas: '#f3f5f7' } }}
+                theme={{ preference: theme, accent: '#2563eb', light: { surface: '#ffffff', canvas: '#f3f5f7' }, dark: { surface: '#151922', canvas: '#10141b' } }}
                 features={{ annotations: false, shapes: false, stamps: false, comments: false, forms: false, signatures: false, redaction: false, measurement: false, pages: false, attachments: false, snapshots: false }}
                 plugins={{ stage: { flow: 'paged', zoom: { mode: 'fit-page' } }, search: { highlight: { color: 'rgb(255 218 78 / 48%)', activeColor: 'rgb(255 191 0 / 62%)', blendMode: 'normal' } } }}
               />
@@ -360,7 +436,7 @@ export default function App() {
         </div>
       </section>
 
-      <section id='playback' className='player-panel'>
+      {viewerDocumentId && sentences.length > 0 && <section id='playback' className='player-panel'>
         <input
           className='player-timeline'
           type='range'
@@ -380,32 +456,36 @@ export default function App() {
           onKeyUp={() => { if (sentences.length) playSentence(seekPositionRef.current); }}
         />
         <div className='player-controls'>
-          <Tooltip><TooltipTrigger asChild><Button size='icon' variant='ghost' disabled={!sentences.length} onClick={() => playSentence(Math.max(0, currentIndex - 1))} aria-label='Previous sentence'><SkipBack /></Button></TooltipTrigger><TooltipContent>Previous sentence</TooltipContent></Tooltip>
-          <Button className='play-button' disabled={!sentences.length} onClick={handlePlayPause}>{playing ? <><Pause /> Pause</> : <><Play /> Play</>}</Button>
-          <Tooltip><TooltipTrigger asChild><Button size='icon' variant='ghost' disabled={!sentences.length} onClick={() => playSentence(Math.min(sentences.length - 1, currentIndex + 1))} aria-label='Next sentence'><SkipForward /></Button></TooltipTrigger><TooltipContent>Next sentence</TooltipContent></Tooltip>
+          <Tooltip><TooltipTrigger asChild><Button className='sentence-step-button' size='sm' variant='ghost' disabled={currentIndex <= 0} onClick={() => playSentence(currentIndex - 1)} aria-label='Play previous sentence' title='Play previous sentence'><ChevronLeft /><span>Prev</span></Button></TooltipTrigger><TooltipContent>Play previous sentence</TooltipContent></Tooltip>
+          <Button className='play-button' size='icon' disabled={!sentences.length} onClick={handlePlayPause} aria-label={playing ? 'Pause' : 'Play'} title={playing ? 'Pause' : 'Play'}>{playing ? <Pause /> : <Play />}</Button>
+          <Tooltip><TooltipTrigger asChild><Button className='sentence-step-button' size='sm' variant='ghost' disabled={currentIndex >= sentences.length - 1} onClick={() => playSentence(currentIndex + 1)} aria-label='Play next sentence' title='Play next sentence'><span>Next</span><ChevronRight /></Button></TooltipTrigger><TooltipContent>Play next sentence</TooltipContent></Tooltip>
         </div>
         <span className='player-current'>{activeSentence ? 'Sentence ' + (currentIndex + 1) + ' of ' + sentences.length : 'Ready to read'}</span>
-        <div className='player-settings' aria-label='Audio settings'>
-          <label className='player-setting'>
-            <span>Voice</span>
-            <Select value={voice} onValueChange={handleVoiceChange}>
-              <SelectTrigger aria-label='Reading voice' className='player-select'><SelectValue /></SelectTrigger>
-              <SelectContent>{voices.map((option) => <SelectItem key={option.id} value={option.id}>{option.label}</SelectItem>)}</SelectContent>
-            </Select>
-          </label>
-          <label className='player-setting speed-setting'>
-            <span>Speed</span>
-            <Select value={String(speed)} onValueChange={(value) => setSpeed(Number(value))}>
-              <SelectTrigger aria-label='Playback speed' className='player-select speed-select'><SelectValue /></SelectTrigger>
-              <SelectContent>
-                <SelectItem value='0.85'>0.85×</SelectItem><SelectItem value='1'>1× Normal</SelectItem>
-                <SelectItem value='1.15'>1.15×</SelectItem><SelectItem value='1.3'>1.3×</SelectItem>
-              </SelectContent>
-            </Select>
-          </label>
+        <div className='player-settings-wrap' ref={settingsRef}>
+          <Button size='icon-sm' variant='ghost' className='player-settings-trigger' aria-label='Audio settings' title='Audio settings' aria-expanded={settingsOpen} onClick={() => setSettingsOpen((open) => !open)}><Settings /></Button>
+          {settingsOpen && <div className='player-settings-popover' role='group' aria-label='Audio settings'>
+                <label className='player-setting'>
+                  <span>Voice</span>
+                  <Select value={voice} onValueChange={handleVoiceChange}>
+                    <SelectTrigger aria-label='Reading voice' className='player-select'><SelectValue /></SelectTrigger>
+                    <SelectContent>{voices.map((option) => <SelectItem key={option.id} value={option.id}>{option.label}</SelectItem>)}</SelectContent>
+                  </Select>
+                </label>
+                <label className='player-setting speed-setting'>
+                  <span>Speed</span>
+                  <Select value={String(speed)} onValueChange={(value) => setSpeed(Number(value))}>
+                    <SelectTrigger aria-label='Playback speed' className='player-select speed-select'><SelectValue /></SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value='0.85'>0.85×</SelectItem><SelectItem value='1'>1× Normal</SelectItem>
+                      <SelectItem value='1.15'>1.15×</SelectItem><SelectItem value='1.3'>1.3×</SelectItem>
+                    </SelectContent>
+                  </Select>
+                </label>
+          </div>}
         </div>
         <audio ref={audioRef} preload='none' onEnded={handleAudioEnded} onPause={() => setPlaying(false)} />
-      </section>
+      </section>}
+      </div>
       </main>
     </div>
     </div>
