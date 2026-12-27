@@ -32,6 +32,7 @@ export default function App() {
   const userPickedVoiceRef = useRef(false);
   const sentencesRef = useRef([]);
   const currentIndexRef = useRef(0);
+  const seekPositionRef = useRef(0);
   const runIdRef = useRef(0);
   const playRequestRef = useRef(0);
   const audioCacheRef = useRef(new Map());
@@ -47,6 +48,7 @@ export default function App() {
   const [voice, setVoice] = useState(DEFAULT_VOICE);
   const [sentences, setSentences] = useState([]);
   const [currentIndex, setCurrentIndex] = useState(0);
+  const [seekPosition, setSeekPosition] = useState(0);
   const [playing, setPlaying] = useState(false);
   const [speed, setSpeed] = useState(1);
   const [status, setStatusText] = useState('Choose a PDF to get started.');
@@ -115,6 +117,11 @@ export default function App() {
   useEffect(() => {
     if (audioRef.current) audioRef.current.playbackRate = speed;
   }, [speed]);
+
+  useEffect(() => {
+    seekPositionRef.current = currentIndex;
+    setSeekPosition(currentIndex);
+  }, [currentIndex]);
 
   useEffect(() => () => {
     runIdRef.current += 1;
@@ -354,10 +361,28 @@ export default function App() {
       </section>
 
       <section id='playback' className='player-panel'>
+        <input
+          className='player-timeline'
+          type='range'
+          min='0'
+          max={Math.max(sentences.length - 1, 0)}
+          value={sentences.length ? seekPosition : 0}
+          disabled={!sentences.length}
+          aria-label='Reading position'
+          aria-valuetext={sentences.length ? 'Sentence ' + (seekPosition + 1) + ' of ' + sentences.length : 'No PDF loaded'}
+          style={{ '--seek-progress': sentences.length > 1 ? (seekPosition / (sentences.length - 1)) * 100 + '%' : '0%' }}
+          onChange={(event) => {
+            const position = Number(event.target.value);
+            seekPositionRef.current = position;
+            setSeekPosition(position);
+          }}
+          onPointerUp={() => { if (sentences.length) playSentence(seekPositionRef.current); }}
+          onKeyUp={() => { if (sentences.length) playSentence(seekPositionRef.current); }}
+        />
         <div className='player-controls'>
-          <Tooltip><TooltipTrigger asChild><Button size='icon' variant='outline' disabled={!sentences.length} onClick={() => playSentence(Math.max(0, currentIndex - 1))} aria-label='Previous sentence'><SkipBack /></Button></TooltipTrigger><TooltipContent>Previous sentence</TooltipContent></Tooltip>
+          <Tooltip><TooltipTrigger asChild><Button size='icon' variant='ghost' disabled={!sentences.length} onClick={() => playSentence(Math.max(0, currentIndex - 1))} aria-label='Previous sentence'><SkipBack /></Button></TooltipTrigger><TooltipContent>Previous sentence</TooltipContent></Tooltip>
           <Button className='play-button' disabled={!sentences.length} onClick={handlePlayPause}>{playing ? <><Pause /> Pause</> : <><Play /> Play</>}</Button>
-          <Tooltip><TooltipTrigger asChild><Button size='icon' variant='outline' disabled={!sentences.length} onClick={() => playSentence(Math.min(sentences.length - 1, currentIndex + 1))} aria-label='Next sentence'><SkipForward /></Button></TooltipTrigger><TooltipContent>Next sentence</TooltipContent></Tooltip>
+          <Tooltip><TooltipTrigger asChild><Button size='icon' variant='ghost' disabled={!sentences.length} onClick={() => playSentence(Math.min(sentences.length - 1, currentIndex + 1))} aria-label='Next sentence'><SkipForward /></Button></TooltipTrigger><TooltipContent>Next sentence</TooltipContent></Tooltip>
         </div>
         <span className='player-current'>{activeSentence ? 'Sentence ' + (currentIndex + 1) + ' of ' + sentences.length : 'Ready to read'}</span>
         <div className='player-settings' aria-label='Audio settings'>
