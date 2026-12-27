@@ -56,6 +56,7 @@ button:disabled { cursor: not-allowed; opacity: .45; }
 .header-brand { display: flex; align-items: center; gap: 10px; color: #20252d; font-size: 17px; font-weight: 700; text-decoration: none; }
 .header-brand .brand-mark { width: 34px; height: 34px; }
 .header-spacer { flex: 1; }
+.page-jump-select { width: 86px; min-height: 32px; margin-left: 6px; font-size: 12px; }
 .header-open-cta { min-height: 40px; }
 .sidebar-backdrop { display: none; }
 .app-layout { display: grid; grid-template-columns: minmax(0, 1fr); height: calc(100vh - 64px); height: calc(100dvh - 64px); min-height: 0; }

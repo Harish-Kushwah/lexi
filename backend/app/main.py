@@ -21,6 +21,8 @@ BACKEND_DIR = Path(__file__).resolve().parents[1]
 load_dotenv(BACKEND_DIR / ".env")
 
 VOICE_OPTIONS = [
+    {"id": "hi-IN-SwaraNeural", "label": "Swara · Hindi (India) · Female"},
+    {"id": "hi-IN-MadhurNeural", "label": "Madhur · Hindi (India) · Male"},
     {"id": "en-US-AriaNeural", "label": "Aria · English (US) · Female"},
     {"id": "en-US-JennyNeural", "label": "Jenny · English (US) · Female"},
     {"id": "en-US-GuyNeural", "label": "Guy · English (US) · Male"},
@@ -61,7 +63,16 @@ def split_sentences(text: str) -> list[str]:
     normalized = re.sub(r"\s+", " ", text).strip()
     if not normalized:
         return []
-    return [part.strip() for part in re.split(r"(?<=[.!?])\s+", normalized) if part.strip()]
+    return [part.strip() for part in re.split(r"(?<=[.!?।॥])\s+", normalized) if part.strip()]
+
+
+def detect_document_language(items: list[dict[str, str | int]]) -> str:
+    text = " ".join(str(item["text"]) for item in items)
+    letters = re.findall(r"[A-Za-z\u0900-\u097F]", text)
+    devanagari = re.findall(r"[\u0900-\u097F]", text)
+    if letters and len(devanagari) / len(letters) >= 0.2:
+        return "hi"
+    return "en"
 
 
 def document_cache_key(content: bytes) -> str:
@@ -138,12 +149,15 @@ async def read_pdf(file: UploadFile = File(...), voice: str = Form(DEFAULT_VOICE
                 temporary_metadata.write_text(json.dumps(items, ensure_ascii=False), encoding="utf-8")
                 os.replace(temporary_metadata, metadata_path)
 
+        language = detect_document_language(items)
         return {
             "document_id": document_id,
             "filename": Path(file.filename).name,
             "voice": voice,
             "rate": VOICE_RATE,
             "cached": cached,
+            "language": language,
+            "suggested_voice": "hi-IN-SwaraNeural" if language == "hi" else "en-US-AriaNeural",
             "sentences": items,
         }
     except HTTPException:

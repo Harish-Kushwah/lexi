@@ -43,7 +43,7 @@ Open <http://localhost:8080>. Nginx serves the built frontend and proxies `/api/
 - `POST /api/v1/read` accepts multipart `file` and `voice` fields and returns a deterministic `document_id`, extracted sentences, and whether the extraction was cached.
 - `GET /api/v1/documents/{document_id}/audio/{sentence_index}?voice=...` generates the selected voice on first request and serves its saved MP3 on later requests.
 
-Text extraction is cached by the exact PDF bytes. Generated sentence audio is cached separately by PDF, selected voice, and speech rate, so changing voices reuses extraction and keeps each voice's existing audio available across server restarts. A PDF is rendered in the browser and is not saved by the backend. The backend keeps extracted sentences and generated MP3s in its cache volume.
+Text extraction is cached by the exact PDF bytes. Hindi and English selectable text are supported, including Hindi danda sentence punctuation; Hindi PDFs with Devanagari text automatically select a Hindi voice unless the reader has chosen a voice. Scanned PDFs still need OCR. Generated sentence audio is cached separately by PDF, selected voice, and speech rate, so changing voices reuses extraction and keeps each voice's existing audio available across server restarts. A PDF is rendered in the browser and is not saved by the backend. The backend keeps extracted sentences and generated MP3s in its cache volume.
 
 ## Limits and deployment notes
 

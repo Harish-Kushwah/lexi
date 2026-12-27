@@ -12,6 +12,8 @@ const MAX_PREFETCH = 4;
 const DEFAULT_VOICE = 'en-US-AriaNeural';
 const PDFViewer = lazy(() => import('@embedpdf/viewer-react').then((module) => ({ default: module.PDFViewer })));
 const FALLBACK_VOICES = [
+  { id: 'hi-IN-SwaraNeural', label: 'Swara · Hindi (India) · Female' },
+  { id: 'hi-IN-MadhurNeural', label: 'Madhur · Hindi (India) · Male' },
   { id: 'en-US-AriaNeural', label: 'Aria · English (US) · Female' },
   { id: 'en-US-JennyNeural', label: 'Jenny · English (US) · Female' },
   { id: 'en-US-GuyNeural', label: 'Guy · English (US) · Male' },
@@ -215,6 +217,7 @@ export default function App() {
       const audioUrl = await getSentenceAudio(targetDocumentId, targetVoice, index);
       if (runId !== runIdRef.current || playRequestId !== playRequestRef.current || targetDocumentId !== documentIdRef.current) return;
       const audio = audioRef.current;
+      if (!audio) throw new Error('Audio player is not ready. Please try again.');
       audio.src = audioUrl;
       audio.playbackRate = speed;
       await audio.play();
@@ -271,6 +274,12 @@ export default function App() {
 
       documentIdRef.current = result.document_id;
       sentencesRef.current = result.sentences;
+      let playbackVoice = selectedVoice;
+      if (!userPickedVoiceRef.current && result.suggested_voice) {
+        playbackVoice = result.suggested_voice;
+        voiceRef.current = playbackVoice;
+        setVoice(playbackVoice);
+      }
       const startIndex = Math.min(resumeIndex, Math.max(result.sentences.length - 1, 0));
       setSentences(result.sentences);
       setCurrentIndex(startIndex);
@@ -278,7 +287,7 @@ export default function App() {
         ? 'Loaded saved text. Reusing any audio already generated with this voice.'
         : 'Extracted ' + result.sentences.length + ' sentences. Preparing audio as you listen.');
       if (result.sentences.length) {
-        await playSentence(startIndex, { documentId: result.document_id, voice: selectedVoice, sentences: result.sentences, runId });
+        await playSentence(startIndex, { documentId: result.document_id, voice: playbackVoice, sentences: result.sentences, runId });
       }
     } catch (error) {
       if (runId === runIdRef.current) {
@@ -351,6 +360,16 @@ export default function App() {
     } else {
       setStatus('You have reached the end of the audiobook.');
     }
+  }
+
+  function handlePageSelect(value) {
+    const requestedPage = Number(value);
+    const targetIndex = sentencesRef.current.findIndex((sentence) => sentence.page >= requestedPage);
+    if (targetIndex < 0) {
+      setStatus('There is no readable text on this page or after it.', true);
+      return;
+    }
+    playSentence(targetIndex);
   }
 
   const activeSentence = sentences[currentIndex];
@@ -459,6 +478,14 @@ export default function App() {
           <Tooltip><TooltipTrigger asChild><Button className='sentence-step-button' size='sm' variant='ghost' disabled={currentIndex <= 0} onClick={() => playSentence(currentIndex - 1)} aria-label='Play previous sentence' title='Play previous sentence'><ChevronLeft /><span>Prev</span></Button></TooltipTrigger><TooltipContent>Play previous sentence</TooltipContent></Tooltip>
           <Button className='play-button' size='icon' disabled={!sentences.length} onClick={handlePlayPause} aria-label={playing ? 'Pause' : 'Play'} title={playing ? 'Pause' : 'Play'}>{playing ? <Pause /> : <Play />}</Button>
           <Tooltip><TooltipTrigger asChild><Button className='sentence-step-button' size='sm' variant='ghost' disabled={currentIndex >= sentences.length - 1} onClick={() => playSentence(currentIndex + 1)} aria-label='Play next sentence' title='Play next sentence'><span>Next</span><ChevronRight /></Button></TooltipTrigger><TooltipContent>Play next sentence</TooltipContent></Tooltip>
+          {viewerDocumentId && sentences.length > 0 && <Select value={String(pageNumber)} onValueChange={handlePageSelect}>
+            <SelectTrigger className='page-jump-select' aria-label='Start reading from page'>
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              {Array.from({ length: pageCount }, (_, index) => <SelectItem key={index + 1} value={String(index + 1)}>Page {index + 1}</SelectItem>)}
+            </SelectContent>
+          </Select>}
         </div>
         <span className='player-current'>{activeSentence ? 'Sentence ' + (currentIndex + 1) + ' of ' + sentences.length : 'Ready to read'}</span>
         <div className='player-settings-wrap' ref={settingsRef}>
@@ -483,8 +510,8 @@ export default function App() {
                 </label>
           </div>}
         </div>
-        <audio ref={audioRef} preload='none' onEnded={handleAudioEnded} onPause={() => setPlaying(false)} />
       </section>}
+      <audio ref={audioRef} preload='none' onEnded={handleAudioEnded} onPause={() => setPlaying(false)} />
       </div>
       </main>
     </div>
