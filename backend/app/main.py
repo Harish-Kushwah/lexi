@@ -41,7 +41,12 @@ VOICE_RATE = os.getenv("VOICE_RATE", "+0%")
 MAX_UPLOAD_BYTES = int(os.getenv("MAX_UPLOAD_BYTES", str(20 * 1024 * 1024)))
 MAX_PAGES = int(os.getenv("MAX_PAGES", "30"))
 MAX_SENTENCES = int(os.getenv("MAX_SENTENCES", "300"))
-CACHE_DIR = Path(os.getenv("AUDIO_CACHE_DIR", str(BACKEND_DIR / "data" / "cache"))).resolve()
+IS_VERCEL = os.getenv("VERCEL") == "1"
+if IS_VERCEL and "MAX_UPLOAD_BYTES" not in os.environ:
+    # Vercel's default function request limit is 4.5 MB, including multipart overhead.
+    MAX_UPLOAD_BYTES = 4 * 1024 * 1024
+DEFAULT_CACHE_DIR = "/tmp/pdf-audiobook-cache" if IS_VERCEL else str(BACKEND_DIR / "data" / "cache")
+CACHE_DIR = Path(os.getenv("AUDIO_CACHE_DIR", DEFAULT_CACHE_DIR)).resolve()
 CACHE_DIR.mkdir(parents=True, exist_ok=True)
 
 cors_origins = [origin.strip() for origin in os.getenv("CORS_ORIGINS", "http://localhost:5173").split(",") if origin.strip()]

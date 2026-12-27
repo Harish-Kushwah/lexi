@@ -36,6 +36,10 @@ docker compose up --build -d
 
 Open <http://localhost:8080>. Nginx serves the built frontend and proxies `/api/` to FastAPI. The backend cache is stored in the named `audiobook-cache` volume. Set `APP_PORT`, upload limits, voice, and rate in the environment before deployment.
 
+## Vercel deployment
+
+Deploy `frontend/` and `backend/` as separate Vercel projects from this repository, using each directory as its project root. Set `VITE_API_BASE_URL` on the frontend project to the backend project's public URL, then redeploy the frontend. Set `CORS_ORIGINS` on the backend to the frontend's Vercel URL and custom domain. Vercel's default function request limit is 4.5 MB, so this deployment defaults to 4 MiB PDFs unless a larger platform limit is enabled and `MAX_UPLOAD_BYTES` is set accordingly. Vercel's `/tmp` cache is temporary and instance-local; persistent PDF/audio reuse requires connecting durable storage before relying on it in production.
+
 ## API
 
 - `GET /api/v1/health` reports process health.
