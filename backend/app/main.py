@@ -9,7 +9,7 @@ import tempfile
 from pathlib import Path
 
 import edge_tts
-from fastapi import FastAPI, File, HTTPException, UploadFile
+from fastapi import FastAPI, File, Form, HTTPException, Query, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
 from dotenv import load_dotenv
@@ -20,7 +20,21 @@ logger = logging.getLogger("pdf_audiobook")
 BACKEND_DIR = Path(__file__).resolve().parents[1]
 load_dotenv(BACKEND_DIR / ".env")
 
-VOICE = os.getenv("VOICE", "en-US-AriaNeural")
+VOICE_OPTIONS = [
+    {"id": "en-US-AriaNeural", "label": "Aria · English (US) · Female"},
+    {"id": "en-US-JennyNeural", "label": "Jenny · English (US) · Female"},
+    {"id": "en-US-GuyNeural", "label": "Guy · English (US) · Male"},
+    {"id": "en-US-ChristopherNeural", "label": "Christopher · English (US) · Male"},
+    {"id": "en-GB-SoniaNeural", "label": "Sonia · English (UK) · Female"},
+    {"id": "en-GB-RyanNeural", "label": "Ryan · English (UK) · Male"},
+    {"id": "en-IN-NeerjaNeural", "label": "Neerja · English (India) · Female"},
+    {"id": "en-IN-PrabhatNeural", "label": "Prabhat · English (India) · Male"},
+    {"id": "en-AU-NatashaNeural", "label": "Natasha · English (Australia) · Female"},
+]
+VOICE_IDS = {option["id"] for option in VOICE_OPTIONS}
+DEFAULT_VOICE = os.getenv("VOICE", "en-US-AriaNeural")
+if DEFAULT_VOICE not in VOICE_IDS:
+    DEFAULT_VOICE = "en-US-AriaNeural"
 VOICE_RATE = os.getenv("VOICE_RATE", "+0%")
 MAX_UPLOAD_BYTES = int(os.getenv("MAX_UPLOAD_BYTES", str(20 * 1024 * 1024)))
 MAX_PAGES = int(os.getenv("MAX_PAGES", "30"))
@@ -40,7 +54,7 @@ app.add_middleware(
 
 # Locks prevent duplicate extraction or TTS generation within one worker process.
 DOCUMENT_LOCKS: dict[str, asyncio.Lock] = {}
-AUDIO_LOCKS: dict[tuple[str, int], asyncio.Lock] = {}
+AUDIO_LOCKS: dict[tuple[str, str, int], asyncio.Lock] = {}
 
 
 def split_sentences(text: str) -> list[str]:
@@ -51,8 +65,7 @@ def split_sentences(text: str) -> list[str]:
 
 
 def document_cache_key(content: bytes) -> str:
-    versioned_settings = f"\0{VOICE}\0{VOICE_RATE}".encode("utf-8")
-    return hashlib.sha256(content + versioned_settings).hexdigest()
+    return hashlib.sha256(content).hexdigest()
 
 
 def extract_pdf_sentences(content: bytes) -> list[dict[str, str | int]]:
@@ -92,10 +105,17 @@ async def health():
     return {"status": "ok"}
 
 
+@app.get("/api/v1/voices")
+async def list_voices():
+    return {"default_voice": DEFAULT_VOICE, "voices": VOICE_OPTIONS}
+
+
 @app.post("/api/v1/read")
-async def read_pdf(file: UploadFile = File(...)):
+async def read_pdf(file: UploadFile = File(...), voice: str = Form(DEFAULT_VOICE)):
     if not file.filename or Path(file.filename).suffix.lower() != ".pdf":
         raise HTTPException(status_code=400, detail="Please upload a PDF file.")
+    if voice not in VOICE_IDS:
+        raise HTTPException(status_code=400, detail="Choose a voice from the available voice list.")
 
     content = await read_limited_upload(file)
     if b"%PDF-" not in content[:1024]:
@@ -121,7 +141,7 @@ async def read_pdf(file: UploadFile = File(...)):
         return {
             "document_id": document_id,
             "filename": Path(file.filename).name,
-            "voice": VOICE,
+            "voice": voice,
             "rate": VOICE_RATE,
             "cached": cached,
             "sentences": items,
@@ -136,7 +156,9 @@ async def read_pdf(file: UploadFile = File(...)):
 
 
 @app.get("/api/v1/documents/{document_id}/audio/{sentence_index}")
-async def get_sentence_audio(document_id: str, sentence_index: int):
+async def get_sentence_audio(document_id: str, sentence_index: int, voice: str = Query(DEFAULT_VOICE)):
+    if voice not in VOICE_IDS:
+        raise HTTPException(status_code=400, detail="Choose a voice from the available voice list.")
     directory, metadata_path = cache_paths(document_id)
     if not metadata_path.is_file():
         raise HTTPException(status_code=404, detail="Reading session not found. Upload the PDF again.")
@@ -150,15 +172,18 @@ async def get_sentence_audio(document_id: str, sentence_index: int):
     if sentence_index < 0 or sentence_index >= len(items):
         raise HTTPException(status_code=404, detail="Sentence not found.")
 
-    audio_path = directory / f"sentence_{sentence_index}.mp3"
-    lock = AUDIO_LOCKS.setdefault((document_id, sentence_index), asyncio.Lock())
+    voice_cache_id = hashlib.sha256(f"{voice}\0{VOICE_RATE}".encode("utf-8")).hexdigest()[:24]
+    audio_directory = directory / "audio" / voice_cache_id
+    audio_directory.mkdir(parents=True, exist_ok=True)
+    audio_path = audio_directory / f"sentence_{sentence_index}.mp3"
+    lock = AUDIO_LOCKS.setdefault((document_id, voice_cache_id, sentence_index), asyncio.Lock())
     async with lock:
         if not audio_path.is_file():
             temporary_path = None
             try:
                 with tempfile.NamedTemporaryFile(prefix=f"sentence_{sentence_index}_", suffix=".mp3", dir=directory, delete=False) as temporary_file:
                     temporary_path = Path(temporary_file.name)
-                communicator = edge_tts.Communicate(items[sentence_index]["text"], VOICE, rate=VOICE_RATE)
+                communicator = edge_tts.Communicate(items[sentence_index]["text"], voice, rate=VOICE_RATE)
                 await communicator.save(str(temporary_path))
                 os.replace(temporary_path, audio_path)
             except Exception as exc:

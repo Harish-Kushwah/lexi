@@ -3,6 +3,18 @@ import pdfWorkerUrl from 'pdfjs-dist/build/pdf.worker.min.mjs?url';
 
 const API_BASE = (import.meta.env.VITE_API_BASE_URL || '').replace(/\/$/, '');
 const MAX_PREFETCH = 4;
+const DEFAULT_VOICE = 'en-US-AriaNeural';
+const FALLBACK_VOICES = [
+  { id: 'en-US-AriaNeural', label: 'Aria · English (US) · Female' },
+  { id: 'en-US-JennyNeural', label: 'Jenny · English (US) · Female' },
+  { id: 'en-US-GuyNeural', label: 'Guy · English (US) · Male' },
+  { id: 'en-US-ChristopherNeural', label: 'Christopher · English (US) · Male' },
+  { id: 'en-GB-SoniaNeural', label: 'Sonia · English (UK) · Female' },
+  { id: 'en-GB-RyanNeural', label: 'Ryan · English (UK) · Male' },
+  { id: 'en-IN-NeerjaNeural', label: 'Neerja · English (India) · Female' },
+  { id: 'en-IN-PrabhatNeural', label: 'Prabhat · English (India) · Male' },
+  { id: 'en-AU-NatashaNeural', label: 'Natasha · English (Australia) · Female' },
+];
 let pdfjsLibPromise;
 
 function loadPdfJs() {
@@ -58,6 +70,9 @@ export default function App() {
   const audioRef = useRef(null);
   const documentRef = useRef(null);
   const documentIdRef = useRef(null);
+  const fileRef = useRef(null);
+  const voiceRef = useRef(DEFAULT_VOICE);
+  const userPickedVoiceRef = useRef(false);
   const sentencesRef = useRef([]);
   const currentIndexRef = useRef(0);
   const runIdRef = useRef(0);
@@ -70,6 +85,8 @@ export default function App() {
   const [pageWidth, setPageWidth] = useState(0);
   const [renderedPage, setRenderedPage] = useState(null);
   const [fileName, setFileName] = useState('');
+  const [voices, setVoices] = useState(FALLBACK_VOICES);
+  const [voice, setVoice] = useState(DEFAULT_VOICE);
   const [sentences, setSentences] = useState([]);
   const [currentIndex, setCurrentIndex] = useState(0);
   const [playing, setPlaying] = useState(false);
@@ -91,6 +108,25 @@ export default function App() {
     });
     observer.observe(element);
     return () => observer.disconnect();
+  }, []);
+
+  useEffect(() => {
+    let cancelled = false;
+    fetch(API_BASE + '/api/v1/voices')
+      .then(async (response) => {
+        if (!response.ok) throw new Error('Voice list is unavailable.');
+        return response.json();
+      })
+      .then((result) => {
+        if (cancelled || !Array.isArray(result.voices) || !result.voices.length) return;
+        setVoices(result.voices);
+        if (!userPickedVoiceRef.current && result.default_voice) {
+          voiceRef.current = result.default_voice;
+          setVoice(result.default_voice);
+        }
+      })
+      .catch(() => {});
+    return () => { cancelled = true; };
   }, []);
 
   useEffect(() => {
@@ -154,11 +190,11 @@ export default function App() {
     return findSentenceRects(pdfjsLib, renderedPage.textContent, activeSentence.text, renderedPage.viewport);
   }, [sentences, currentIndex, renderedPage, pdfjsLib]);
 
-  const getSentenceAudio = useCallback((targetDocumentId, index) => {
-    const key = targetDocumentId + ':' + index;
+  const getSentenceAudio = useCallback((targetDocumentId, targetVoice, index) => {
+    const key = targetDocumentId + ':' + targetVoice + ':' + index;
     if (audioCacheRef.current.has(key)) return audioCacheRef.current.get(key);
 
-    const promise = fetch(API_BASE + '/api/v1/documents/' + targetDocumentId + '/audio/' + index)
+    const promise = fetch(API_BASE + '/api/v1/documents/' + targetDocumentId + '/audio/' + index + '?voice=' + encodeURIComponent(targetVoice))
       .then(async (response) => {
         if (!response.ok) {
           const body = await response.json().catch(() => ({}));
@@ -177,6 +213,7 @@ export default function App() {
 
   const playSentence = useCallback(async (index, context) => {
     const targetDocumentId = context?.documentId || documentIdRef.current;
+    const targetVoice = context?.voice || voiceRef.current;
     const targetSentences = context?.sentences || sentencesRef.current;
     const runId = context?.runId ?? runIdRef.current;
     if (!targetDocumentId || index < 0 || index >= targetSentences.length) return;
@@ -192,11 +229,11 @@ export default function App() {
     setCurrentIndex(index);
     setStatus('Preparing sentence ' + (index + 1) + ' of ' + targetSentences.length + '...');
     for (let next = index; next < Math.min(targetSentences.length, index + MAX_PREFETCH); next += 1) {
-      getSentenceAudio(targetDocumentId, next).catch(() => {});
+      getSentenceAudio(targetDocumentId, targetVoice, next).catch(() => {});
     }
 
     try {
-      const audioUrl = await getSentenceAudio(targetDocumentId, index);
+      const audioUrl = await getSentenceAudio(targetDocumentId, targetVoice, index);
       if (runId !== runIdRef.current || playRequestId !== playRequestRef.current || targetDocumentId !== documentIdRef.current) return;
       const audio = audioRef.current;
       audio.src = audioUrl;
@@ -212,10 +249,8 @@ export default function App() {
     }
   }, [getSentenceAudio, speed]);
 
-  async function handleUpload(event) {
-    const file = event.target.files?.[0];
-    event.target.value = '';
-    if (!file) return;
+  async function processFile(file, selectedVoice, resumeCurrent = false) {
+    const resumeIndex = resumeCurrent ? currentIndexRef.current : 0;
 
     const runId = runIdRef.current + 1;
     runIdRef.current = runId;
@@ -259,6 +294,7 @@ export default function App() {
 
       const formData = new FormData();
       formData.append('file', file);
+      formData.append('voice', selectedVoice);
       const response = await fetch(API_BASE + '/api/v1/read', { method: 'POST', body: formData });
       const result = await response.json().catch(() => ({}));
       if (!response.ok) throw new Error(result.detail || 'Could not process this PDF.');
@@ -266,13 +302,14 @@ export default function App() {
 
       documentIdRef.current = result.document_id;
       sentencesRef.current = result.sentences;
+      const startIndex = Math.min(resumeIndex, Math.max(result.sentences.length - 1, 0));
       setSentences(result.sentences);
-      setCurrentIndex(0);
+      setCurrentIndex(startIndex);
       setStatus(result.cached
-        ? 'Loaded ' + result.sentences.length + ' saved sentences. Previously generated audio will be reused.'
+        ? 'Loaded saved text. Reusing any audio already generated with this voice.'
         : 'Extracted ' + result.sentences.length + ' sentences. Preparing audio as you listen.');
       if (result.sentences.length) {
-        await playSentence(0, { documentId: result.document_id, sentences: result.sentences, runId });
+        await playSentence(startIndex, { documentId: result.document_id, voice: selectedVoice, sentences: result.sentences, runId });
       }
     } catch (error) {
       if (runId === runIdRef.current) {
@@ -281,6 +318,24 @@ export default function App() {
       }
     } finally {
       if (runId === runIdRef.current) setBusy(false);
+    }
+  }
+
+  function handleUpload(event) {
+    const file = event.target.files?.[0];
+    event.target.value = '';
+    if (!file) return;
+    fileRef.current = file;
+    void processFile(file, voiceRef.current);
+  }
+
+  function handleVoiceChange(event) {
+    const nextVoice = event.target.value;
+    userPickedVoiceRef.current = true;
+    voiceRef.current = nextVoice;
+    setVoice(nextVoice);
+    if (fileRef.current && (documentIdRef.current || busy)) {
+      void processFile(fileRef.current, nextVoice, true);
     }
   }
 
@@ -377,6 +432,12 @@ export default function App() {
         </div>
         <div className='player-meta'>
           <span>{activeSentence ? 'Sentence ' + (currentIndex + 1) + ' of ' + sentences.length : 'Ready to read'}</span>
+          <label>
+            Voice
+            <select value={voice} onChange={handleVoiceChange} aria-label='Reading voice'>
+              {voices.map((option) => <option key={option.id} value={option.id}>{option.label}</option>)}
+            </select>
+          </label>
           <label>
             Playback speed
             <select value={speed} onChange={(event) => setSpeed(Number(event.target.value))}>

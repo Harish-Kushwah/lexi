@@ -1,6 +1,6 @@
 # PDF Audiobook Reader
 
-The app is split into a React + Vite frontend and a FastAPI backend. The frontend renders the PDF locally, highlights the sentence currently being read, and controls audio. FastAPI extracts text and generates sentence audio on demand.
+The app is split into a React + Vite frontend and a FastAPI backend. The frontend renders the PDF locally, highlights the sentence currently being read, and controls audio. Choose a voice in the playback panel; changing voices on an open PDF resumes at the current sentence. FastAPI extracts text and generates sentence audio on demand.
 
 ## Local development
 
@@ -39,10 +39,11 @@ Open <http://localhost:8080>. Nginx serves the built frontend and proxies `/api/
 ## API
 
 - `GET /api/v1/health` reports process health.
-- `POST /api/v1/read` accepts a multipart `file` PDF and returns a deterministic `document_id`, extracted sentences, and whether the extraction was cached.
-- `GET /api/v1/documents/{document_id}/audio/{sentence_index}` generates the audio on first request and serves the saved MP3 on later requests.
+- `GET /api/v1/voices` returns the supported voices and default voice.
+- `POST /api/v1/read` accepts multipart `file` and `voice` fields and returns a deterministic `document_id`, extracted sentences, and whether the extraction was cached.
+- `GET /api/v1/documents/{document_id}/audio/{sentence_index}?voice=...` generates the selected voice on first request and serves its saved MP3 on later requests.
 
-The cache key includes the exact PDF bytes, voice, and speech rate. Identical uploads reuse extraction and completed sentence audio across server restarts. A PDF is rendered in the browser and is not saved by the backend. The backend keeps extracted sentences and generated MP3s in its cache volume.
+Text extraction is cached by the exact PDF bytes. Generated sentence audio is cached separately by PDF, selected voice, and speech rate, so changing voices reuses extraction and keeps each voice's existing audio available across server restarts. A PDF is rendered in the browser and is not saved by the backend. The backend keeps extracted sentences and generated MP3s in its cache volume.
 
 ## Limits and deployment notes
 
