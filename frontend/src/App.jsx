@@ -5,7 +5,7 @@ import {
 } from '@/components/ui/select';
 import { Progress } from '@/components/ui/progress';
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/components/ui/tooltip';
-import { ArrowLeft, ArrowRight, BookOpen, Headphones, Pause, Play, SkipBack, SkipForward, Upload } from 'lucide-react';
+import { BookOpen, Headphones, Menu, Pause, Play, SkipBack, SkipForward, Upload, X } from 'lucide-react';
 
 const API_BASE = (import.meta.env.VITE_API_BASE_URL || '').replace(/\/$/, '');
 const MAX_PREFETCH = 4;
@@ -52,6 +52,7 @@ export default function App() {
   const [status, setStatusText] = useState('Choose a PDF to get started.');
   const [statusError, setStatusError] = useState(false);
   const [busy, setBusy] = useState(false);
+  const [sidebarOpen, setSidebarOpen] = useState(false);
 
   function setStatus(message, isError) {
     setStatusText(message);
@@ -287,53 +288,31 @@ export default function App() {
 
   const activeSentence = sentences[currentIndex];
 
-  const changePage = (direction) => {
-    const stage = viewerRef.current?.tryGet('stage');
-    if (!stage) return;
-    const nextPage = Math.min(pageCount, Math.max(1, pageNumber + direction));
-    stage.goToPage(nextPage - 1);
-    setPageNumber(nextPage);
-  };
-
   return (
     <TooltipProvider>
-    <div className='app-layout'>
-      <aside className='sidebar' aria-label='Reader sidebar'>
-        <a className='brand' href='#top' aria-label='PDF Audiobook Reader home'>
+    <div className='app-shell'>
+      <header className='app-header'>
+        <Button type='button' variant='ghost' size='icon' className='header-menu' onClick={() => setSidebarOpen((open) => !open)} aria-label={sidebarOpen ? 'Close navigation' : 'Open navigation'} aria-expanded={sidebarOpen}>
+          {sidebarOpen ? <X /> : <Menu />}
+        </Button>
+        <a className='header-brand' href='#top' aria-label='PDF Audiobook Reader home'>
           <span className='brand-mark' aria-hidden='true'><BookOpen size={18} /></span>
-          <span>Listen &amp; Read</span>
+          <span>PDF Reader</span>
         </a>
-
-        <Button type='button' className='open-pdf-cta' onClick={() => fileInputRef.current?.click()}>
+        <div className='header-spacer' />
+        <Button type='button' className='open-pdf-cta header-open-cta' onClick={() => fileInputRef.current?.click()}>
           <Upload size={16} /> {fileName ? 'Change PDF' : 'Open PDF'}
         </Button>
         <input ref={fileInputRef} className='file-input' type='file' accept='application/pdf,.pdf' onChange={handleUpload} aria-label='Choose a PDF file' />
+      </header>
+      {sidebarOpen && <button type='button' className='sidebar-backdrop' aria-label='Close navigation' onClick={() => setSidebarOpen(false)} />}
 
+    <div className={'app-layout' + (sidebarOpen ? ' sidebar-open' : '')}>
+      {sidebarOpen && <aside className='sidebar' aria-label='Reader sidebar'>
         <nav className='side-nav' aria-label='Reader navigation'>
-          <a className='side-nav-link active' href='#reader'><BookOpen size={16} /> Reader</a>
-          <a className='side-nav-link' href='#playback'><Headphones size={16} /> Playback</a>
+          <a className='side-nav-link active' href='#reader' onClick={() => setSidebarOpen(false)}><BookOpen size={16} /> Reader</a>
+          <a className='side-nav-link' href='#playback' onClick={() => setSidebarOpen(false)}><Headphones size={16} /> Playback</a>
         </nav>
-
-        <section className='side-section' aria-labelledby='settings-heading'>
-          <h2 id='settings-heading'>Audio settings</h2>
-          <label className='side-field'>
-            <span>Voice</span>
-            <Select value={voice} onValueChange={handleVoiceChange}>
-              <SelectTrigger aria-label='Reading voice' className='side-select'><SelectValue /></SelectTrigger>
-              <SelectContent>{voices.map((option) => <SelectItem key={option.id} value={option.id}>{option.label}</SelectItem>)}</SelectContent>
-            </Select>
-          </label>
-          <label className='side-field'>
-            <span>Playback speed</span>
-            <Select value={String(speed)} onValueChange={(value) => setSpeed(Number(value))}>
-              <SelectTrigger aria-label='Playback speed' className='side-select'><SelectValue /></SelectTrigger>
-              <SelectContent>
-                <SelectItem value='0.85'>0.85×</SelectItem><SelectItem value='1'>1× Normal</SelectItem>
-                <SelectItem value='1.15'>1.15×</SelectItem><SelectItem value='1.3'>1.3×</SelectItem>
-              </SelectContent>
-            </Select>
-          </label>
-        </section>
 
         <section className='sidebar-progress' aria-label='Reading progress'>
           <div className='progress-heading'>
@@ -349,27 +328,11 @@ export default function App() {
         </section>
 
         <p className='sidebar-note'>Text-based PDFs supported</p>
-      </aside>
+      </aside>}
 
       <main id='top' className='main-content'>
-      <header className='topbar'>
-        <div>
-          <div className='eyebrow'>YOUR PERSONAL READING SPACE</div>
-          <h1>PDF Audiobook Reader</h1>
-        </div>
-      </header>
-
-      <div className={'status' + (statusError ? ' error' : '')} role='status' aria-live='polite'>{status}</div>
-
+      {statusError && <div className='status error' role='alert'>{status}</div>}
       <section id='reader' className='reader-panel'>
-        <div className='panel-heading'>
-          <div><h2>PDF Preview</h2><p>{activeSentence ? 'Current sentence is highlighted on the page' : 'Original document'}</p></div>
-          <div className='page-controls'>
-            <Tooltip><TooltipTrigger asChild><Button size='icon' variant='outline' disabled={!pageCount || pageNumber <= 1} onClick={() => changePage(-1)} aria-label='Previous page'><ArrowLeft /></Button></TooltipTrigger><TooltipContent>Previous page</TooltipContent></Tooltip>
-            <span>{pageCount ? 'Page ' + pageNumber + ' / ' + pageCount : 'Page —'}</span>
-            <Tooltip><TooltipTrigger asChild><Button size='icon' variant='outline' disabled={!pageCount || pageNumber >= pageCount} onClick={() => changePage(1)} aria-label='Next page'><ArrowRight /></Button></TooltipTrigger><TooltipContent>Next page</TooltipContent></Tooltip>
-          </div>
-        </div>
         <div className='pdf-viewer-shell'>
           {selectedFile ? (
             <Suspense fallback={<div className='placeholder'>Loading the PDF viewer…</div>}>
@@ -379,7 +342,7 @@ export default function App() {
                 onReady={(viewer) => { viewerRef.current = viewer; setViewerReady(true); }}
                 onDocumentChange={(id) => { setViewerDocumentId(id || null); }}
                 style={{ height: '100%', width: '100%' }}
-                theme={{ accent: '#19764b', light: { surface: '#ffffff', canvas: '#f3f5f7' } }}
+                theme={{ preference: 'light', accent: '#2563eb', light: { surface: '#ffffff', canvas: '#f3f5f7' } }}
                 features={{ annotations: false, shapes: false, stamps: false, comments: false, forms: false, signatures: false, redaction: false, measurement: false, pages: false, attachments: false, snapshots: false }}
                 plugins={{ stage: { flow: 'paged', zoom: { mode: 'fit-page' } }, search: { highlight: { color: 'rgb(255 218 78 / 48%)', activeColor: 'rgb(255 191 0 / 62%)', blendMode: 'normal' } } }}
               />
@@ -397,9 +360,29 @@ export default function App() {
           <Tooltip><TooltipTrigger asChild><Button size='icon' variant='outline' disabled={!sentences.length} onClick={() => playSentence(Math.min(sentences.length - 1, currentIndex + 1))} aria-label='Next sentence'><SkipForward /></Button></TooltipTrigger><TooltipContent>Next sentence</TooltipContent></Tooltip>
         </div>
         <span className='player-current'>{activeSentence ? 'Sentence ' + (currentIndex + 1) + ' of ' + sentences.length : 'Ready to read'}</span>
+        <div className='player-settings' aria-label='Audio settings'>
+          <label className='player-setting'>
+            <span>Voice</span>
+            <Select value={voice} onValueChange={handleVoiceChange}>
+              <SelectTrigger aria-label='Reading voice' className='player-select'><SelectValue /></SelectTrigger>
+              <SelectContent>{voices.map((option) => <SelectItem key={option.id} value={option.id}>{option.label}</SelectItem>)}</SelectContent>
+            </Select>
+          </label>
+          <label className='player-setting speed-setting'>
+            <span>Speed</span>
+            <Select value={String(speed)} onValueChange={(value) => setSpeed(Number(value))}>
+              <SelectTrigger aria-label='Playback speed' className='player-select speed-select'><SelectValue /></SelectTrigger>
+              <SelectContent>
+                <SelectItem value='0.85'>0.85×</SelectItem><SelectItem value='1'>1× Normal</SelectItem>
+                <SelectItem value='1.15'>1.15×</SelectItem><SelectItem value='1.3'>1.3×</SelectItem>
+              </SelectContent>
+            </Select>
+          </label>
+        </div>
         <audio ref={audioRef} preload='none' onEnded={handleAudioEnded} onPause={() => setPlaying(false)} />
       </section>
       </main>
+    </div>
     </div>
     </TooltipProvider>
   );
