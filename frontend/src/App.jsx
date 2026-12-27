@@ -1,0 +1,394 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import pdfWorkerUrl from 'pdfjs-dist/build/pdf.worker.min.mjs?url';
+
+const API_BASE = (import.meta.env.VITE_API_BASE_URL || '').replace(/\/$/, '');
+const MAX_PREFETCH = 4;
+let pdfjsLibPromise;
+
+function loadPdfJs() {
+  if (!pdfjsLibPromise) {
+    pdfjsLibPromise = import('pdfjs-dist').then((pdfjsLib) => {
+      pdfjsLib.GlobalWorkerOptions.workerSrc = pdfWorkerUrl;
+      return pdfjsLib;
+    });
+  }
+  return pdfjsLibPromise;
+}
+
+function words(value) {
+  return value.toLocaleLowerCase().match(/[\p{L}\p{N}]+/gu) || [];
+}
+
+function findSentenceRects(pdfjsLib, textContent, sentence, viewport) {
+  const targets = words(sentence);
+  if (!targets.length) return [];
+  const tokens = [];
+  textContent.items.forEach((item, itemIndex) => {
+    if (typeof item.str !== 'string') return;
+    words(item.str).forEach((token) => tokens.push({ token, itemIndex }));
+  });
+
+  let start = -1;
+  for (let index = 0; index <= tokens.length - targets.length; index += 1) {
+    if (targets.every((word, offset) => tokens[index + offset].token === word)) {
+      start = index;
+      break;
+    }
+  }
+  if (start < 0) return [];
+
+  const indexes = new Set(tokens.slice(start, start + targets.length).map((token) => token.itemIndex));
+  return [...indexes].map((itemIndex) => {
+    const item = textContent.items[itemIndex];
+    const transform = pdfjsLib.Util.transform(viewport.transform, item.transform);
+    const height = Math.max((item.height || 8) * viewport.scale, 8);
+    return {
+      left: transform[4],
+      top: transform[5] - height,
+      width: Math.max((item.width || 0) * viewport.scale, 3),
+      height,
+    };
+  });
+}
+
+export default function App() {
+  const fileInputRef = useRef(null);
+  const canvasRef = useRef(null);
+  const pageStageRef = useRef(null);
+  const audioRef = useRef(null);
+  const documentRef = useRef(null);
+  const documentIdRef = useRef(null);
+  const sentencesRef = useRef([]);
+  const currentIndexRef = useRef(0);
+  const runIdRef = useRef(0);
+  const playRequestRef = useRef(0);
+  const audioCacheRef = useRef(new Map());
+
+  const [pdfDocument, setPdfDocument] = useState(null);
+  const [pdfjsLib, setPdfjsLib] = useState(null);
+  const [pageNumber, setPageNumber] = useState(1);
+  const [pageWidth, setPageWidth] = useState(0);
+  const [renderedPage, setRenderedPage] = useState(null);
+  const [fileName, setFileName] = useState('');
+  const [sentences, setSentences] = useState([]);
+  const [currentIndex, setCurrentIndex] = useState(0);
+  const [playing, setPlaying] = useState(false);
+  const [speed, setSpeed] = useState(1);
+  const [status, setStatusText] = useState('Choose a PDF to get started.');
+  const [statusError, setStatusError] = useState(false);
+  const [busy, setBusy] = useState(false);
+
+  function setStatus(message, isError) {
+    setStatusText(message);
+    setStatusError(Boolean(isError));
+  }
+
+  useEffect(() => {
+    const element = pageStageRef.current;
+    if (!element) return undefined;
+    const observer = new ResizeObserver((entries) => {
+      setPageWidth(entries[0].contentRect.width);
+    });
+    observer.observe(element);
+    return () => observer.disconnect();
+  }, []);
+
+  useEffect(() => {
+    if (!pdfDocument || !pdfjsLib || !pageWidth) return undefined;
+    let cancelled = false;
+    let renderTask = null;
+
+    async function renderPage() {
+      try {
+        const page = await pdfDocument.getPage(pageNumber);
+        const baseViewport = page.getViewport({ scale: 1 });
+        const scale = Math.min((pageWidth * (window.devicePixelRatio || 1)) / baseViewport.width, 3);
+        const viewport = page.getViewport({ scale: Math.max(scale, 0.25) });
+        const canvas = canvasRef.current;
+        if (!canvas || cancelled) return;
+
+        canvas.width = Math.ceil(viewport.width);
+        canvas.height = Math.ceil(viewport.height);
+        const context = canvas.getContext('2d', { alpha: false });
+        renderTask = page.render({ canvasContext: context, viewport });
+        await renderTask.promise;
+        if (cancelled) return;
+
+        const textContent = await page.getTextContent();
+        if (!cancelled) setRenderedPage({ pageNumber, viewport, textContent });
+      } catch (error) {
+        if (error?.name !== 'RenderingCancelledException' && !cancelled) {
+          setStatus('Could not render this PDF page. Try opening the file again.');
+        }
+      }
+    }
+
+    renderPage();
+    return () => {
+      cancelled = true;
+      renderTask?.cancel();
+    };
+  }, [pdfDocument, pdfjsLib, pageNumber, pageWidth]);
+
+  useEffect(() => {
+    const activeSentence = sentences[currentIndex];
+    if (activeSentence) setPageNumber(activeSentence.page);
+  }, [currentIndex, sentences]);
+
+  useEffect(() => {
+    if (audioRef.current) audioRef.current.playbackRate = speed;
+  }, [speed]);
+
+  useEffect(() => () => {
+    runIdRef.current += 1;
+    if (documentRef.current) documentRef.current.destroy();
+    for (const promise of audioCacheRef.current.values()) {
+      promise.then((url) => URL.revokeObjectURL(url)).catch(() => {});
+    }
+  }, []);
+
+  const highlightRects = useMemo(() => {
+    const activeSentence = sentences[currentIndex];
+    if (!activeSentence || !renderedPage || renderedPage.pageNumber !== activeSentence.page) return [];
+    if (!pdfjsLib) return [];
+    return findSentenceRects(pdfjsLib, renderedPage.textContent, activeSentence.text, renderedPage.viewport);
+  }, [sentences, currentIndex, renderedPage, pdfjsLib]);
+
+  const getSentenceAudio = useCallback((targetDocumentId, index) => {
+    const key = targetDocumentId + ':' + index;
+    if (audioCacheRef.current.has(key)) return audioCacheRef.current.get(key);
+
+    const promise = fetch(API_BASE + '/api/v1/documents/' + targetDocumentId + '/audio/' + index)
+      .then(async (response) => {
+        if (!response.ok) {
+          const body = await response.json().catch(() => ({}));
+          throw new Error(body.detail || 'Could not prepare sentence ' + (index + 1) + '.');
+        }
+        return URL.createObjectURL(await response.blob());
+      })
+      .catch((error) => {
+        audioCacheRef.current.delete(key);
+        throw error;
+      });
+
+    audioCacheRef.current.set(key, promise);
+    return promise;
+  }, []);
+
+  const playSentence = useCallback(async (index, context) => {
+    const targetDocumentId = context?.documentId || documentIdRef.current;
+    const targetSentences = context?.sentences || sentencesRef.current;
+    const runId = context?.runId ?? runIdRef.current;
+    if (!targetDocumentId || index < 0 || index >= targetSentences.length) return;
+
+    const playRequestId = playRequestRef.current + 1;
+    playRequestRef.current = playRequestId;
+    audioRef.current?.pause();
+    if (audioRef.current) {
+      audioRef.current.removeAttribute('src');
+      audioRef.current.load();
+    }
+    currentIndexRef.current = index;
+    setCurrentIndex(index);
+    setStatus('Preparing sentence ' + (index + 1) + ' of ' + targetSentences.length + '...');
+    for (let next = index; next < Math.min(targetSentences.length, index + MAX_PREFETCH); next += 1) {
+      getSentenceAudio(targetDocumentId, next).catch(() => {});
+    }
+
+    try {
+      const audioUrl = await getSentenceAudio(targetDocumentId, index);
+      if (runId !== runIdRef.current || playRequestId !== playRequestRef.current || targetDocumentId !== documentIdRef.current) return;
+      const audio = audioRef.current;
+      audio.src = audioUrl;
+      audio.playbackRate = speed;
+      await audio.play();
+      if (runId !== runIdRef.current || playRequestId !== playRequestRef.current) return;
+      setPlaying(true);
+      setStatus('Playing sentence ' + (index + 1) + ' of ' + targetSentences.length + '.');
+    } catch (error) {
+      if (runId !== runIdRef.current || playRequestId !== playRequestRef.current) return;
+      setPlaying(false);
+      setStatus((error.message || 'Could not start audio.') + ' Press Play to retry.', true);
+    }
+  }, [getSentenceAudio, speed]);
+
+  async function handleUpload(event) {
+    const file = event.target.files?.[0];
+    event.target.value = '';
+    if (!file) return;
+
+    const runId = runIdRef.current + 1;
+    runIdRef.current = runId;
+    audioRef.current?.pause();
+    if (audioRef.current) {
+      audioRef.current.removeAttribute('src');
+      audioRef.current.load();
+    }
+    for (const promise of audioCacheRef.current.values()) {
+      promise.then((url) => URL.revokeObjectURL(url)).catch(() => {});
+    }
+    audioCacheRef.current.clear();
+    documentRef.current?.destroy();
+    documentRef.current = null;
+    documentIdRef.current = null;
+    sentencesRef.current = [];
+    currentIndexRef.current = 0;
+
+    setPdfDocument(null);
+    setRenderedPage(null);
+    setPageNumber(1);
+    setSentences([]);
+    setCurrentIndex(0);
+    setPlaying(false);
+    setFileName(file.name);
+    setBusy(true);
+    setStatus('Opening the PDF and checking saved reading data...');
+
+    try {
+      const loadedPdfJs = await loadPdfJs();
+      if (runId !== runIdRef.current) return;
+      setPdfjsLib(loadedPdfJs);
+      const loadingTask = loadedPdfJs.getDocument({ data: new Uint8Array(await file.arrayBuffer()) });
+      const nextPdfDocument = await loadingTask.promise;
+      if (runId !== runIdRef.current) {
+        nextPdfDocument.destroy();
+        return;
+      }
+      documentRef.current = nextPdfDocument;
+      setPdfDocument(nextPdfDocument);
+
+      const formData = new FormData();
+      formData.append('file', file);
+      const response = await fetch(API_BASE + '/api/v1/read', { method: 'POST', body: formData });
+      const result = await response.json().catch(() => ({}));
+      if (!response.ok) throw new Error(result.detail || 'Could not process this PDF.');
+      if (runId !== runIdRef.current) return;
+
+      documentIdRef.current = result.document_id;
+      sentencesRef.current = result.sentences;
+      setSentences(result.sentences);
+      setCurrentIndex(0);
+      setStatus(result.cached
+        ? 'Loaded ' + result.sentences.length + ' saved sentences. Previously generated audio will be reused.'
+        : 'Extracted ' + result.sentences.length + ' sentences. Preparing audio as you listen.');
+      if (result.sentences.length) {
+        await playSentence(0, { documentId: result.document_id, sentences: result.sentences, runId });
+      }
+    } catch (error) {
+      if (runId === runIdRef.current) {
+        setPlaying(false);
+        setStatus(error.message || 'Could not open this PDF.', true);
+      }
+    } finally {
+      if (runId === runIdRef.current) setBusy(false);
+    }
+  }
+
+  function handlePlayPause() {
+    const audio = audioRef.current;
+    if (!audio || !sentences.length) return;
+    if (!audio.paused && !audio.ended) {
+      audio.pause();
+      setPlaying(false);
+      return;
+    }
+    if (audio.src && !audio.ended) {
+      audio.play().then(() => setPlaying(true)).catch(() => setStatus('Could not start playback. Press Play to retry.', true));
+      return;
+    }
+    playSentence(currentIndex);
+  }
+
+  function handleAudioEnded() {
+    setPlaying(false);
+    const next = currentIndexRef.current + 1;
+    if (next < sentencesRef.current.length) {
+      playSentence(next);
+    } else {
+      setStatus('You have reached the end of the audiobook.');
+    }
+  }
+
+  const activeSentence = sentences[currentIndex];
+
+  return (
+    <main className='app-shell'>
+      <header className='topbar'>
+        <div>
+          <div className='eyebrow'>YOUR PERSONAL READING SPACE</div>
+          <h1>PDF Audiobook Reader</h1>
+        </div>
+        <span className='voice-pill'>Natural AI voice</span>
+      </header>
+
+      <section className='upload-card'>
+        <div className='upload-copy'>
+          <h2>Open a PDF</h2>
+          <p>Upload a text-based PDF to listen and follow along.</p>
+        </div>
+        <label className='upload-button'>
+          <input ref={fileInputRef} type='file' accept='application/pdf,.pdf' onChange={handleUpload} />
+          <span>Choose PDF</span>
+        </label>
+        <span className='file-name' title={fileName}>{fileName || 'No file selected'}</span>
+      </section>
+
+      <div className={'status' + (statusError ? ' error' : '')} role='status' aria-live='polite'>{status}</div>
+
+      <section className='reader-panel'>
+        <div className='panel-heading'>
+          <div><h2>PDF Preview</h2><p>{activeSentence ? 'Current sentence is highlighted on the page' : 'Original document'}</p></div>
+          <div className='page-controls'>
+            <button type='button' className='small-button' disabled={!pdfDocument || pageNumber <= 1} onClick={() => setPageNumber((page) => Math.max(1, page - 1))}>←</button>
+            <span>{pdfDocument ? 'Page ' + pageNumber + ' / ' + pdfDocument.numPages : 'Page —'}</span>
+            <button type='button' className='small-button' disabled={!pdfDocument || pageNumber >= (pdfDocument?.numPages || 1)} onClick={() => setPageNumber((page) => Math.min(pdfDocument.numPages, page + 1))}>→</button>
+          </div>
+        </div>
+        <div className='page-stage' ref={pageStageRef}>
+          {!pdfDocument && <div className='placeholder'>{busy ? 'Opening your PDF…' : 'Your PDF preview will appear here.'}</div>}
+          {pdfDocument && (
+            <div className='pdf-page'>
+              <canvas ref={canvasRef} aria-label={'PDF page ' + pageNumber} />
+              {renderedPage?.pageNumber === pageNumber && (
+                <div
+                  className='highlight-layer'
+                  style={{
+                    width: renderedPage.viewport.width,
+                    height: renderedPage.viewport.height,
+                    transform: 'scale(' + (canvasRef.current?.clientWidth / renderedPage.viewport.width || 1) + ')',
+                  }}
+                  aria-hidden='true'
+                >
+                  {activeSentence?.page === pageNumber && highlightRects.map((rect, index) => (
+                    <span key={index} className='highlight-rect' style={rect} />
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
+        </div>
+      </section>
+
+      <section className='player-panel'>
+        <div className='player-controls'>
+          <button type='button' className='control-button' disabled={!sentences.length} title='Previous sentence' onClick={() => playSentence(Math.max(0, currentIndex - 1))}>⏮</button>
+          <button type='button' className='play-button' disabled={!sentences.length} onClick={handlePlayPause}>{playing ? 'Ⅱ Pause' : '▶ Play'}</button>
+          <button type='button' className='control-button' disabled={!sentences.length} title='Next sentence' onClick={() => playSentence(Math.min(sentences.length - 1, currentIndex + 1))}>⏭</button>
+        </div>
+        <div className='player-meta'>
+          <span>{activeSentence ? 'Sentence ' + (currentIndex + 1) + ' of ' + sentences.length : 'Ready to read'}</span>
+          <label>
+            Playback speed
+            <select value={speed} onChange={(event) => setSpeed(Number(event.target.value))}>
+              <option value='0.85'>0.85×</option>
+              <option value='1'>1× Normal</option>
+              <option value='1.15'>1.15×</option>
+              <option value='1.3'>1.3×</option>
+            </select>
+          </label>
+        </div>
+        <audio ref={audioRef} preload='none' onEnded={handleAudioEnded} onPause={() => setPlaying(false)} />
+      </section>
+    </main>
+  );
+}

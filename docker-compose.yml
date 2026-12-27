@@ -1,0 +1,31 @@
+services:
+  backend:
+    build: ./backend
+    environment:
+      AUDIO_CACHE_DIR: /data/cache
+      MAX_UPLOAD_BYTES: ${MAX_UPLOAD_BYTES:-20971520}
+      MAX_PAGES: ${MAX_PAGES:-30}
+      MAX_SENTENCES: ${MAX_SENTENCES:-300}
+      VOICE: ${VOICE:-en-US-AriaNeural}
+      VOICE_RATE: ${VOICE_RATE:-+0%}
+      CORS_ORIGINS: ${CORS_ORIGINS:-http://localhost:8080}
+    volumes:
+      - audiobook-cache:/data/cache
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/api/v1/health')"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+
+  frontend:
+    build: ./frontend
+    ports:
+      - "${APP_PORT:-8080}:80"
+    depends_on:
+      backend:
+        condition: service_healthy
+    restart: unless-stopped
+
+volumes:
+  audiobook-cache:

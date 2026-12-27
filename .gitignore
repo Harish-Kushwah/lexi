@@ -7,10 +7,12 @@ venv/
 
 # Generated speech and PDF cache
 generated/
+backend/data/cache/
 
 # Frontend dependencies and build output
 node_modules/
 dist/
+.vite/
 
 # Local environment and editor files
 .env
