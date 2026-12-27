@@ -1,9 +1,16 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import pdfWorkerUrl from 'pdfjs-dist/build/pdf.worker.min.mjs?url';
+import { Suspense, lazy, useCallback, useEffect, useRef, useState } from 'react';
+import { Button } from '@/components/ui/button';
+import {
+  Select, SelectContent, SelectItem, SelectTrigger, SelectValue,
+} from '@/components/ui/select';
+import { Progress } from '@/components/ui/progress';
+import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/components/ui/tooltip';
+import { ArrowLeft, ArrowRight, BookOpen, Headphones, Pause, Play, SkipBack, SkipForward, Upload } from 'lucide-react';
 
 const API_BASE = (import.meta.env.VITE_API_BASE_URL || '').replace(/\/$/, '');
 const MAX_PREFETCH = 4;
 const DEFAULT_VOICE = 'en-US-AriaNeural';
+const PDFViewer = lazy(() => import('@embedpdf/viewer-react').then((module) => ({ default: module.PDFViewer })));
 const FALLBACK_VOICES = [
   { id: 'en-US-AriaNeural', label: 'Aria · English (US) · Female' },
   { id: 'en-US-JennyNeural', label: 'Jenny · English (US) · Female' },
@@ -15,65 +22,10 @@ const FALLBACK_VOICES = [
   { id: 'en-IN-PrabhatNeural', label: 'Prabhat · English (India) · Male' },
   { id: 'en-AU-NatashaNeural', label: 'Natasha · English (Australia) · Female' },
 ];
-let pdfjsLibPromise;
-
-function loadPdfJs() {
-  if (!pdfjsLibPromise) {
-    pdfjsLibPromise = import('pdfjs-dist').then((pdfjsLib) => {
-      pdfjsLib.GlobalWorkerOptions.workerSrc = pdfWorkerUrl;
-      return pdfjsLib;
-    });
-  }
-  return pdfjsLibPromise;
-}
-
-function words(value) {
-  return value.toLocaleLowerCase().match(/[\p{L}\p{N}]+/gu) || [];
-}
-
-function getPageFitHeight() {
-  const reservedHeight = window.innerWidth <= 560 ? 550 : window.innerWidth <= 880 ? 500 : 340;
-  return Math.max(200, window.innerHeight - reservedHeight);
-}
-
-function findSentenceRects(pdfjsLib, textContent, sentence, viewport) {
-  const targets = words(sentence);
-  if (!targets.length) return [];
-  const tokens = [];
-  textContent.items.forEach((item, itemIndex) => {
-    if (typeof item.str !== 'string') return;
-    words(item.str).forEach((token) => tokens.push({ token, itemIndex }));
-  });
-
-  let start = -1;
-  for (let index = 0; index <= tokens.length - targets.length; index += 1) {
-    if (targets.every((word, offset) => tokens[index + offset].token === word)) {
-      start = index;
-      break;
-    }
-  }
-  if (start < 0) return [];
-
-  const indexes = new Set(tokens.slice(start, start + targets.length).map((token) => token.itemIndex));
-  return [...indexes].map((itemIndex) => {
-    const item = textContent.items[itemIndex];
-    const transform = pdfjsLib.Util.transform(viewport.transform, item.transform);
-    const height = Math.max((item.height || 8) * viewport.scale, 8);
-    return {
-      left: transform[4],
-      top: transform[5] - height,
-      width: Math.max((item.width || 0) * viewport.scale, 3),
-      height,
-    };
-  });
-}
-
 export default function App() {
   const fileInputRef = useRef(null);
-  const canvasRef = useRef(null);
-  const pageStageRef = useRef(null);
   const audioRef = useRef(null);
-  const documentRef = useRef(null);
+  const viewerRef = useRef(null);
   const documentIdRef = useRef(null);
   const fileRef = useRef(null);
   const voiceRef = useRef(DEFAULT_VOICE);
@@ -84,12 +36,12 @@ export default function App() {
   const playRequestRef = useRef(0);
   const audioCacheRef = useRef(new Map());
 
-  const [pdfDocument, setPdfDocument] = useState(null);
-  const [pdfjsLib, setPdfjsLib] = useState(null);
+  const [selectedFile, setSelectedFile] = useState(null);
+  const [viewerKey, setViewerKey] = useState(0);
+  const [viewerReady, setViewerReady] = useState(false);
+  const [viewerDocumentId, setViewerDocumentId] = useState(null);
   const [pageNumber, setPageNumber] = useState(1);
-  const [pageWidth, setPageWidth] = useState(0);
-  const [pageHeight, setPageHeight] = useState(getPageFitHeight);
-  const [renderedPage, setRenderedPage] = useState(null);
+  const [pageCount, setPageCount] = useState(0);
   const [fileName, setFileName] = useState('');
   const [voices, setVoices] = useState(FALLBACK_VOICES);
   const [voice, setVoice] = useState(DEFAULT_VOICE);
@@ -105,22 +57,6 @@ export default function App() {
     setStatusText(message);
     setStatusError(Boolean(isError));
   }
-
-  useEffect(() => {
-    const element = pageStageRef.current;
-    if (!element) return undefined;
-    const observer = new ResizeObserver((entries) => {
-      setPageWidth(entries[0].contentRect.width);
-    });
-    observer.observe(element);
-    return () => observer.disconnect();
-  }, []);
-
-  useEffect(() => {
-    const updatePageHeight = () => setPageHeight(getPageFitHeight());
-    window.addEventListener('resize', updatePageHeight);
-    return () => window.removeEventListener('resize', updatePageHeight);
-  }, []);
 
   useEffect(() => {
     let cancelled = false;
@@ -142,49 +78,38 @@ export default function App() {
   }, []);
 
   useEffect(() => {
-    if (!pdfDocument || !pdfjsLib || !pageWidth) return undefined;
+    const activeSentence = sentences[currentIndex];
+    const viewer = viewerRef.current;
+    if (!activeSentence || !viewer || !viewerDocumentId) return undefined;
     let cancelled = false;
-    let renderTask = null;
-
-    async function renderPage() {
+    const search = viewer.tryGet('search');
+    const stage = viewer.tryGet('stage');
+    if (!search || !stage) return undefined;
+    stage.goToPage(activeSentence.page - 1, { behavior: 'instant' });
+    setPageNumber(activeSentence.page);
+    const timer = window.setTimeout(async () => {
       try {
-        const page = await pdfDocument.getPage(pageNumber);
-        const baseViewport = page.getViewport({ scale: 1 });
-        const fitScale = Math.max(Math.min(pageWidth / baseViewport.width, pageHeight / baseViewport.height), 0.2);
-        const renderPixelRatio = Math.min(window.devicePixelRatio || 1, 2);
-        const viewport = page.getViewport({ scale: fitScale * renderPixelRatio });
-        const canvas = canvasRef.current;
-        if (!canvas || cancelled) return;
-
-        canvas.width = Math.ceil(viewport.width);
-        canvas.height = Math.ceil(viewport.height);
-        canvas.style.width = (baseViewport.width * fitScale) + 'px';
-        canvas.style.height = (baseViewport.height * fitScale) + 'px';
-        const context = canvas.getContext('2d', { alpha: false });
-        renderTask = page.render({ canvasContext: context, viewport });
-        await renderTask.promise;
-        if (cancelled) return;
-
-        const textContent = await page.getTextContent();
-        if (!cancelled) setRenderedPage({ pageNumber, viewport, textContent, renderPixelRatio });
+        const result = await search.search({ text: activeSentence.text, ignoreWhitespace: true });
+        if (cancelled || result.status !== 'complete' || result.hitCount === 0) return;
+        const hit = search.getActiveHit();
+        if (hit) search.goToHit(hit, { align: { y: 0.35 }, behavior: 'smooth' });
       } catch (error) {
-        if (error?.name !== 'RenderingCancelledException' && !cancelled) {
-          setStatus('Could not render this PDF page. Try opening the file again.');
-        }
+        if (!cancelled) setStatus('Could not highlight this sentence in the PDF.');
       }
-    }
-
-    renderPage();
+    }, 80);
     return () => {
       cancelled = true;
-      renderTask?.cancel();
+      window.clearTimeout(timer);
     };
-  }, [pdfDocument, pdfjsLib, pageNumber, pageWidth, pageHeight]);
+  }, [sentences, currentIndex, viewerDocumentId, viewerReady]);
 
   useEffect(() => {
-    const activeSentence = sentences[currentIndex];
-    if (activeSentence) setPageNumber(activeSentence.page);
-  }, [currentIndex, sentences]);
+    const viewer = viewerRef.current;
+    const stage = viewer?.tryGet('stage');
+    if (!stage || !viewerDocumentId) return undefined;
+    setPageCount(stage.getPageCount());
+    setPageNumber(stage.getCurrentPageIndex() + 1);
+  }, [viewerDocumentId, viewerReady]);
 
   useEffect(() => {
     if (audioRef.current) audioRef.current.playbackRate = speed;
@@ -192,18 +117,10 @@ export default function App() {
 
   useEffect(() => () => {
     runIdRef.current += 1;
-    if (documentRef.current) documentRef.current.destroy();
     for (const promise of audioCacheRef.current.values()) {
       promise.then((url) => URL.revokeObjectURL(url)).catch(() => {});
     }
   }, []);
-
-  const highlightRects = useMemo(() => {
-    const activeSentence = sentences[currentIndex];
-    if (!activeSentence || !renderedPage || renderedPage.pageNumber !== activeSentence.page) return [];
-    if (!pdfjsLib) return [];
-    return findSentenceRects(pdfjsLib, renderedPage.textContent, activeSentence.text, renderedPage.viewport);
-  }, [sentences, currentIndex, renderedPage, pdfjsLib]);
 
   const getSentenceAudio = useCallback((targetDocumentId, targetVoice, index) => {
     const key = targetDocumentId + ':' + targetVoice + ':' + index;
@@ -264,7 +181,7 @@ export default function App() {
     }
   }, [getSentenceAudio, speed]);
 
-  async function processFile(file, selectedVoice, resumeCurrent = false) {
+  async function processFile(file, selectedVoice, resumeCurrent = false, refreshViewer = false) {
     const resumeIndex = resumeCurrent ? currentIndexRef.current : 0;
 
     const runId = runIdRef.current + 1;
@@ -278,15 +195,17 @@ export default function App() {
       promise.then((url) => URL.revokeObjectURL(url)).catch(() => {});
     }
     audioCacheRef.current.clear();
-    documentRef.current?.destroy();
-    documentRef.current = null;
     documentIdRef.current = null;
     sentencesRef.current = [];
     currentIndexRef.current = 0;
 
-    setPdfDocument(null);
-    setRenderedPage(null);
-    setPageNumber(1);
+    if (refreshViewer) {
+      setSelectedFile(file);
+      setViewerKey((key) => key + 1);
+      setViewerDocumentId(null);
+      setPageCount(0);
+      setPageNumber(1);
+    }
     setSentences([]);
     setCurrentIndex(0);
     setPlaying(false);
@@ -295,18 +214,6 @@ export default function App() {
     setStatus('Opening the PDF and checking saved reading data...');
 
     try {
-      const loadedPdfJs = await loadPdfJs();
-      if (runId !== runIdRef.current) return;
-      setPdfjsLib(loadedPdfJs);
-      const loadingTask = loadedPdfJs.getDocument({ data: new Uint8Array(await file.arrayBuffer()) });
-      const nextPdfDocument = await loadingTask.promise;
-      if (runId !== runIdRef.current) {
-        nextPdfDocument.destroy();
-        return;
-      }
-      documentRef.current = nextPdfDocument;
-      setPdfDocument(nextPdfDocument);
-
       const formData = new FormData();
       formData.append('file', file);
       formData.append('voice', selectedVoice);
@@ -341,11 +248,10 @@ export default function App() {
     event.target.value = '';
     if (!file) return;
     fileRef.current = file;
-    void processFile(file, voiceRef.current);
+    void processFile(file, voiceRef.current, false, true);
   }
 
-  function handleVoiceChange(event) {
-    const nextVoice = event.target.value;
+  function handleVoiceChange(nextVoice) {
     userPickedVoiceRef.current = true;
     voiceRef.current = nextVoice;
     setVoice(nextVoice);
@@ -381,40 +287,51 @@ export default function App() {
 
   const activeSentence = sentences[currentIndex];
 
+  const changePage = (direction) => {
+    const stage = viewerRef.current?.tryGet('stage');
+    if (!stage) return;
+    const nextPage = Math.min(pageCount, Math.max(1, pageNumber + direction));
+    stage.goToPage(nextPage - 1);
+    setPageNumber(nextPage);
+  };
+
   return (
+    <TooltipProvider>
     <div className='app-layout'>
       <aside className='sidebar' aria-label='Reader sidebar'>
         <a className='brand' href='#top' aria-label='PDF Audiobook Reader home'>
-          <span className='brand-mark' aria-hidden='true'>P</span>
-          <span>PDF Reader</span>
+          <span className='brand-mark' aria-hidden='true'><BookOpen size={18} /></span>
+          <span>Listen &amp; Read</span>
         </a>
 
-        <button type='button' className='open-pdf-cta' onClick={() => fileInputRef.current?.click()}>
-          <span aria-hidden='true'>＋</span> {fileName ? 'Change PDF' : 'Open PDF'}
-        </button>
+        <Button type='button' className='open-pdf-cta' onClick={() => fileInputRef.current?.click()}>
+          <Upload size={16} /> {fileName ? 'Change PDF' : 'Open PDF'}
+        </Button>
         <input ref={fileInputRef} className='file-input' type='file' accept='application/pdf,.pdf' onChange={handleUpload} aria-label='Choose a PDF file' />
 
         <nav className='side-nav' aria-label='Reader navigation'>
-          <a className='side-nav-link active' href='#reader'><span aria-hidden='true'>▤</span> Reader</a>
-          <a className='side-nav-link' href='#playback'><span aria-hidden='true'>▶</span> Playback</a>
+          <a className='side-nav-link active' href='#reader'><BookOpen size={16} /> Reader</a>
+          <a className='side-nav-link' href='#playback'><Headphones size={16} /> Playback</a>
         </nav>
 
         <section className='side-section' aria-labelledby='settings-heading'>
           <h2 id='settings-heading'>Audio settings</h2>
           <label className='side-field'>
             <span>Voice</span>
-            <select value={voice} onChange={handleVoiceChange} aria-label='Reading voice'>
-              {voices.map((option) => <option key={option.id} value={option.id}>{option.label}</option>)}
-            </select>
+            <Select value={voice} onValueChange={handleVoiceChange}>
+              <SelectTrigger aria-label='Reading voice' className='side-select'><SelectValue /></SelectTrigger>
+              <SelectContent>{voices.map((option) => <SelectItem key={option.id} value={option.id}>{option.label}</SelectItem>)}</SelectContent>
+            </Select>
           </label>
           <label className='side-field'>
             <span>Playback speed</span>
-            <select value={speed} onChange={(event) => setSpeed(Number(event.target.value))}>
-              <option value='0.85'>0.85×</option>
-              <option value='1'>1× Normal</option>
-              <option value='1.15'>1.15×</option>
-              <option value='1.3'>1.3×</option>
-            </select>
+            <Select value={String(speed)} onValueChange={(value) => setSpeed(Number(value))}>
+              <SelectTrigger aria-label='Playback speed' className='side-select'><SelectValue /></SelectTrigger>
+              <SelectContent>
+                <SelectItem value='0.85'>0.85×</SelectItem><SelectItem value='1'>1× Normal</SelectItem>
+                <SelectItem value='1.15'>1.15×</SelectItem><SelectItem value='1.3'>1.3×</SelectItem>
+              </SelectContent>
+            </Select>
           </label>
         </section>
 
@@ -424,12 +341,10 @@ export default function App() {
             <span>{sentences.length ? Math.round(((currentIndex + 1) / sentences.length) * 100) : 0}%</span>
           </div>
           <div className='progress-file' title={fileName}>{fileName || 'No PDF open'}</div>
-          <div className='progress-track' role='progressbar' aria-valuemin='0' aria-valuemax={sentences.length || 1} aria-valuenow={sentences.length ? currentIndex + 1 : 0}>
-            <span style={{ width: (sentences.length ? ((currentIndex + 1) / sentences.length) * 100 : 0) + '%' }} />
-          </div>
+          <Progress value={sentences.length ? ((currentIndex + 1) / sentences.length) * 100 : 0} aria-label='Reading progress' />
           <div className='progress-detail'>
             <span>{sentences.length ? 'Sentence ' + (currentIndex + 1) + ' of ' + sentences.length : 'Ready when you are'}</span>
-            <span>{pdfDocument ? 'Page ' + pageNumber + ' of ' + pdfDocument.numPages : ''}</span>
+            <span>{pageCount ? 'Page ' + pageNumber + ' of ' + pageCount : ''}</span>
           </div>
         </section>
 
@@ -450,46 +365,42 @@ export default function App() {
         <div className='panel-heading'>
           <div><h2>PDF Preview</h2><p>{activeSentence ? 'Current sentence is highlighted on the page' : 'Original document'}</p></div>
           <div className='page-controls'>
-            <button type='button' className='small-button' disabled={!pdfDocument || pageNumber <= 1} onClick={() => setPageNumber((page) => Math.max(1, page - 1))}>←</button>
-            <span>{pdfDocument ? 'Page ' + pageNumber + ' / ' + pdfDocument.numPages : 'Page —'}</span>
-            <button type='button' className='small-button' disabled={!pdfDocument || pageNumber >= (pdfDocument?.numPages || 1)} onClick={() => setPageNumber((page) => Math.min(pdfDocument.numPages, page + 1))}>→</button>
+            <Tooltip><TooltipTrigger asChild><Button size='icon' variant='outline' disabled={!pageCount || pageNumber <= 1} onClick={() => changePage(-1)} aria-label='Previous page'><ArrowLeft /></Button></TooltipTrigger><TooltipContent>Previous page</TooltipContent></Tooltip>
+            <span>{pageCount ? 'Page ' + pageNumber + ' / ' + pageCount : 'Page —'}</span>
+            <Tooltip><TooltipTrigger asChild><Button size='icon' variant='outline' disabled={!pageCount || pageNumber >= pageCount} onClick={() => changePage(1)} aria-label='Next page'><ArrowRight /></Button></TooltipTrigger><TooltipContent>Next page</TooltipContent></Tooltip>
           </div>
         </div>
-        <div className='page-stage' ref={pageStageRef}>
-          {!pdfDocument && <div className='placeholder'>{busy ? 'Opening your PDF…' : 'Your PDF preview will appear here.'}</div>}
-          {pdfDocument && (
-            <div className='pdf-page'>
-              <canvas ref={canvasRef} aria-label={'PDF page ' + pageNumber} />
-              {renderedPage?.pageNumber === pageNumber && (
-                <div
-                  className='highlight-layer'
-                  style={{
-                    width: renderedPage.viewport.width,
-                    height: renderedPage.viewport.height,
-                    transform: 'scale(' + (1 / renderedPage.renderPixelRatio) + ')',
-                  }}
-                  aria-hidden='true'
-                >
-                  {activeSentence?.page === pageNumber && highlightRects.map((rect, index) => (
-                    <span key={index} className='highlight-rect' style={rect} />
-                  ))}
-                </div>
-              )}
-            </div>
+        <div className='pdf-viewer-shell'>
+          {selectedFile ? (
+            <Suspense fallback={<div className='placeholder'>Loading the PDF viewer…</div>}>
+              <PDFViewer
+                key={viewerKey + ':' + selectedFile.name + ':' + selectedFile.size + ':' + selectedFile.lastModified}
+                src={selectedFile}
+                onReady={(viewer) => { viewerRef.current = viewer; setViewerReady(true); }}
+                onDocumentChange={(id) => { setViewerDocumentId(id || null); }}
+                style={{ height: '100%', width: '100%' }}
+                theme={{ accent: '#19764b', light: { surface: '#ffffff', canvas: '#f3f5f7' } }}
+                features={{ annotations: false, shapes: false, stamps: false, comments: false, forms: false, signatures: false, redaction: false, measurement: false, pages: false, attachments: false, snapshots: false }}
+                plugins={{ stage: { flow: 'paged', zoom: { mode: 'fit-page' } }, search: { highlight: { color: 'rgb(255 218 78 / 48%)', activeColor: 'rgb(255 191 0 / 62%)', blendMode: 'normal' } } }}
+              />
+            </Suspense>
+          ) : (
+            <div className='placeholder'>{busy ? 'Opening your PDF…' : 'Choose a PDF to start reading.'}</div>
           )}
         </div>
       </section>
 
       <section id='playback' className='player-panel'>
         <div className='player-controls'>
-          <button type='button' className='control-button' disabled={!sentences.length} title='Previous sentence' onClick={() => playSentence(Math.max(0, currentIndex - 1))}>⏮</button>
-          <button type='button' className='play-button' disabled={!sentences.length} onClick={handlePlayPause}>{playing ? 'Ⅱ Pause' : '▶ Play'}</button>
-          <button type='button' className='control-button' disabled={!sentences.length} title='Next sentence' onClick={() => playSentence(Math.min(sentences.length - 1, currentIndex + 1))}>⏭</button>
+          <Tooltip><TooltipTrigger asChild><Button size='icon' variant='outline' disabled={!sentences.length} onClick={() => playSentence(Math.max(0, currentIndex - 1))} aria-label='Previous sentence'><SkipBack /></Button></TooltipTrigger><TooltipContent>Previous sentence</TooltipContent></Tooltip>
+          <Button className='play-button' disabled={!sentences.length} onClick={handlePlayPause}>{playing ? <><Pause /> Pause</> : <><Play /> Play</>}</Button>
+          <Tooltip><TooltipTrigger asChild><Button size='icon' variant='outline' disabled={!sentences.length} onClick={() => playSentence(Math.min(sentences.length - 1, currentIndex + 1))} aria-label='Next sentence'><SkipForward /></Button></TooltipTrigger><TooltipContent>Next sentence</TooltipContent></Tooltip>
         </div>
         <span className='player-current'>{activeSentence ? 'Sentence ' + (currentIndex + 1) + ' of ' + sentences.length : 'Ready to read'}</span>
         <audio ref={audioRef} preload='none' onEnded={handleAudioEnded} onPause={() => setPlaying(false)} />
       </section>
       </main>
     </div>
+    </TooltipProvider>
   );
 }
